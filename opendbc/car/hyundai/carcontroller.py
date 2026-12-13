@@ -1005,12 +1005,15 @@ class CarController(CarControllerBase):
       # LFAHDA_CLUSTER frame with its LFA_ICON green while openpilot steers (the same lateral_hud as the green CCNC_0x161 LFA icon),
       # else the camera's with green shown gray; panda keeps it and puts only that field into the camera frames it forwards.
       # KOVA kova_lfagreen3_1208: 카메라 0x1E0 새 장마다 사본 하나(LFA 칸만, 콤마 조향 때 초록·아니면 초록만 회색).
+      # KOVA kova_handsoffpop_1213: while openpilot steers (CC.latActive, as CCNC_0x161 ALERTS_2) the copy has the camera hands-off
+      # popup (hyundaicanfd.LFAHDA_HANDS_OFF_POPUPS) and the chime as 0. KOVA kova_handsoffpop_1213: 조향 중 사본은 팝업·경고음 0.
       if self.stock_lfa_green_enabled():
         lfahda_nanos = getattr(CS, "lfahda_cam_nanos", 0)
         lfahda_fresh = now_nanos is not None and 0 <= now_nanos - lfahda_nanos <= CCNC_COPY_MAX_AGE_NS
         if lfahda_nanos != self.lfahda_cam_nanos_last and lfahda_fresh:
           can_sends.append(hyundaicanfd.create_lfahda_cluster_copy(self.packer, self.CAN, getattr(CS, "lfahda_cam", {}),
-                                                                   CC.latActive and self.lateral_hud_enabled(CC)))
+                                                                   CC.latActive and self.lateral_hud_enabled(CC),
+                                                                   clear_hands_off=CC.latActive))
         self.lfahda_cam_nanos_last = lfahda_nanos
 
       # KOVA kova_ldwvib_1209 (janpoo 12/09 07:29·08:08 '1. A 2. 30 3. A'): with LANE_DEPARTURE_HAPTIC the wheel

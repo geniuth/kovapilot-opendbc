@@ -168,15 +168,29 @@ def create_touch_copy(CAN, dat, frame):
   return CanData(TOUCH_2AF_ADDR, bytes(out), CAN.CAM)
 
 
-def create_lfahda_cluster_copy(packer, CAN, lfahda, lateral_active):
+# KOVA kova_handsoffpop_1213 (janpoo 12/13 23:46:07 'ㄱ만 적용해도 될것같은데?', 12/14 00:02:27 '좋아', 00:40:51 '추천대로하자' = decision 3 B):
+# the camera hands-off popup HDA_InfoPUDis (32|3, our DBC NEW_SIGNAL_1; carrot DBC names 5 'Hands-off pop up', 6 '... w/ sound') goes
+# as 0 while openpilot steers (clear_hands_off = CC.latActive, the CCNC_0x161 ALERTS_2 condition), and the additional chime
+# HDA_LFA_WrnSnd (49|2; our DBC has its bit 49 as NEW_SIGNAL_3, bit 50 has no field) always as 0, with or without the popup. panda
+# does the same in the camera frames it forwards (hyundai_canfd_lfahda_hands_off_popup).
+# KOVA kova_handsoffpop_1213: 코바 조향 중 팝업 5·6 → 0, 추가 경고음은 늘 0(정할 것 3 B).
+LFAHDA_HANDS_OFF_POPUPS = (5, 6)
+
+
+def create_lfahda_cluster_copy(packer, CAN, lfahda, lateral_active, clear_hands_off=False):
   """The camera LFAHDA_CLUSTER (0x1E0) towards the cluster with only LFA_ICON (47|2, carrot DBC HDA_LFA_SymSta) drawn: green
   while openpilot steers, else the camera's value with green (2) shown gray (1). panda keeps the copy and puts only this field
-  into the camera frames it forwards (hyundai_canfd_lfahda_fwd_replace)."""
+  into the camera frames it forwards (hyundai_canfd_lfahda_fwd_replace). KOVA kova_handsoffpop_1213: with clear_hands_off the
+  hands-off popup (LFAHDA_HANDS_OFF_POPUPS) as 0, and the chime always as 0 (decision 3 B)."""
   values = dict(lfahda)
   if lateral_active:
     values["LFA_ICON"] = CCNC_LFA_ICON_ACTIVE
   elif values.get("LFA_ICON") == CCNC_LFA_ICON_ACTIVE:
     values["LFA_ICON"] = CCNC_LFA_ICON_READY
+  if clear_hands_off:  # KOVA kova_handsoffpop_1213
+    if values.get("NEW_SIGNAL_1") in LFAHDA_HANDS_OFF_POPUPS:
+      values["NEW_SIGNAL_1"] = 0
+    values["NEW_SIGNAL_3"] = 0
   return packer.make_can_msg("LFAHDA_CLUSTER", CAN.ECAN, values)
 
 

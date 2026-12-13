@@ -215,7 +215,8 @@ static bool hyundai_canfd_touch_host_fresh(void) {
 // control (the host draws it while openpilot steers); otherwise the camera's value with green (2) shown gray (1).
 // The host LFAHDA_CLUSTER copy (bus 0) never goes out itself: panda keeps its LFA_ICON for HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US
 // and puts it into the camera frames it forwards to the cluster, with the camera counter and the checksum redone; every other
-// field (HDA_CntrlModSta, the sound HDA_LFA_WrnSnd, ...) stays the camera's.
+// field (HDA_CntrlModSta, the sound HDA_LFA_WrnSnd, ...) stays the camera's (KOVA kova_handsoffpop_1213: but the hands-off
+// popup and the sound HDA_LFA_WrnSnd while openpilot steers, hyundai_canfd_lfahda_hands_off_popup).
 // KOVA kova_lfagreen3_1208: 계기판 LFA 두 아이콘은 조향 허락 + 호스트 사본이 초록일 때만 초록, 아니면 카메라 값에서 초록만 회색.
 #define HYUNDAI_CANFD_LFA_ICON_GREEN 2U
 #define HYUNDAI_CANFD_LFA_ICON_GRAY 1U
@@ -266,6 +267,20 @@ static bool hyundai_canfd_lfahda_tx_kept(const CANPacket_t *msg) {
   return lfahda;
 }
 
+// KOVA kova_handsoffpop_1213 (janpoo 12/13 23:46:07 'ㄱ만 적용해도 될것같은데?', 12/14 00:02:27 '좋아', 00:40:51 '추천대로하자' = decision 3 B):
+// while openpilot steers (the LFA_ICON condition above: a fresh host green copy with lateral control) the camera hands-off popup
+// HDA_InfoPUDis (32|3, byte 4 bits 0-2; carrot DBC names, our DBC NEW_SIGNAL_1) 5 'Hands-off pop up' and 6 '... w/ sound' goes to
+// the cluster as 0, and the additional chime HDA_LFA_WrnSnd (49|2, byte 6 bits 1-2) always as 0, with or without the popup. Every
+// other field, and every frame while openpilot does not steer, as before (the camera counter, the checksum redone).
+// KOVA kova_handsoffpop_1213: 코바 조향 중(LFA 초록 조건)엔 카메라 손 놓음 팝업 5·6 → 0, 추가 경고음은 팝업과 상관없이 늘 0(정할 것 3 B).
+// 그 밖은 그대로.
+#define HYUNDAI_CANFD_LFAHDA_POPUP_HANDS_OFF 5U
+#define HYUNDAI_CANFD_LFAHDA_POPUP_HANDS_OFF_SOUND 6U
+static bool hyundai_canfd_lfahda_hands_off_popup(const uint8_t *data) {
+  const uint8_t popup = (uint8_t)(data[4] & 0x07U);
+  return (popup == HYUNDAI_CANFD_LFAHDA_POPUP_HANDS_OFF) || (popup == HYUNDAI_CANFD_LFAHDA_POPUP_HANDS_OFF_SOUND);
+}
+
 // safety_fwd_replace (LFAHDA_CLUSTER part): the camera frame on its way to the cluster, only with the flag
 static bool hyundai_canfd_lfahda_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced = false;
@@ -273,14 +288,28 @@ static bool hyundai_canfd_lfahda_fwd_replace(const CANPacket_t *msg, CANPacket_t
     const bool host_fresh = safety.hyundai_lfahda_host_seen &&
                             (safety_get_ts_elapsed(safety_ts, safety.hyundai_lfahda_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
     const uint8_t camera_icon = hyundai_canfd_lfahda_icon(msg->data);
+    // KOVA kova_handsoffpop_1213: the host green copy, named (it also says openpilot steers for the popup below)
+    const bool host_green = host_fresh && (safety.hyundai_lfahda_host_icon == HYUNDAI_CANFD_LFA_ICON_GREEN);
     // KOVA kova_lfamatch2_1209 (janpoo 12/09 21:03 판다 A): the 0x1E0 rule (the green blink also gray)
     // KOVA kova_lfamatch2_1209 (janpoo 12/09 21:03 판다 A): 0x1E0 규칙(초록 깜빡임도 회색)
-    const uint8_t icon = hyundai_canfd_lfahda_icon_shown(camera_icon,
-                                                         host_fresh && (safety.hyundai_lfahda_host_icon == HYUNDAI_CANFD_LFA_ICON_GREEN));
-    if (icon != camera_icon) {
+    const uint8_t icon = hyundai_canfd_lfahda_icon_shown(camera_icon, host_green);
+    // KOVA kova_handsoffpop_1213: openpilot steers = the green LFA_ICON condition (hyundai_canfd_lfa_icon_shown)
+    const bool steering = host_green && lateral_controls_allowed();
+    const bool popup_cleared = steering && hyundai_canfd_lfahda_hands_off_popup(msg->data);
+    // KOVA kova_handsoffpop_1213 (decision 3 B): the chime HDA_LFA_WrnSnd (byte 6 bits 1-2) as 0 while openpilot steers
+    const bool chime_cleared = steering && ((msg->data[6] & 0x06U) != 0U);
+    if ((icon != camera_icon) || popup_cleared || chime_cleared) {
       CANPacket_t out = *to_send;
       out.data[5] = (uint8_t)((out.data[5] & 0x7FU) | (uint8_t)((icon & 0x1U) << 7U));
       out.data[6] = (uint8_t)((out.data[6] & 0xFEU) | (uint8_t)((icon >> 1U) & 0x1U));
+      if (popup_cleared) {
+        // KOVA kova_handsoffpop_1213: HDA_InfoPUDis (byte 4 bits 0-2) as 0
+        out.data[4] = (uint8_t)(out.data[4] & 0xF8U);
+      }
+      if (chime_cleared) {
+        // KOVA kova_handsoffpop_1213 (decision 3 B): HDA_LFA_WrnSnd (byte 6 bits 1-2) as 0
+        out.data[6] = (uint8_t)(out.data[6] & 0xF9U);
+      }
       const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
       out.data[0] = (uint8_t)(chksum & 0xFFU);
       out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
