@@ -291,9 +291,13 @@ class TestStockLfaGreenOn(StockLfaGreenBase):
     self.assertTrue(replaced)
     self.assertEqual(lfahda_icon(dat), 2)
     # every other field is the camera's (not the copy's HDA_ICON 1 / NEW_SIGNAL_1 3)
+    # KOVA kova_handsoffpop_1213: old test expectation changed (janpoo 12/14 00:40:51 '추천대로하자' = 정할 것 2 A): the camera hands-off popup
+    # NEW_SIGNAL_1 5 (byte 4 bits 0-2) goes as 0 while openpilot steers, the rest of byte 4 and every other byte as before
+    # KOVA kova_handsoffpop_1213: 옛 시험 기대값 바꿈(janpoo 12/14 00:40:51 '추천대로하자' = 정할 것 2 A): 조향 중 팝업 5(바이트 4 비트 0-2) → 0
     for i in range(2, 16):
-      mask = {5: 0x7F, 6: 0xFE}.get(i, 0xFF)
+      mask = {4: 0xF8, 5: 0x7F, 6: 0xFE}.get(i, 0xFF)
       self.assertEqual(dat[i] & mask, stock[i] & mask, i)
+    self.assertEqual(dat[4] & 0x07, 0)
     # the camera green stays green while openpilot steers
     dat, _, _ = self._lfahda_forward(1_030_000, 4, LFA_ICON=2)
     self.assertEqual(lfahda_icon(dat), 2)

@@ -168,15 +168,29 @@ def create_touch_copy(CAN, dat, frame):
   return CanData(TOUCH_2AF_ADDR, bytes(out), CAN.CAM)
 
 
-def create_lfahda_cluster_copy(packer, CAN, lfahda, lateral_active):
+# KOVA kova_handsoffpop_1213 (janpoo 12/13 23:46:07 'ㄱ만 적용해도 될것같은데?', 12/14 00:02:27 '좋아', 00:40:51 '추천대로하자' = decision 3 B):
+# the camera hands-off popup HDA_InfoPUDis (32|3, our DBC NEW_SIGNAL_1; carrot DBC names 5 'Hands-off pop up', 6 '... w/ sound') goes
+# as 0 while openpilot steers (clear_hands_off = CC.latActive, the CCNC_0x161 ALERTS_2 condition), and the additional chime
+# HDA_LFA_WrnSnd (49|2; our DBC has its bit 49 as NEW_SIGNAL_3, bit 50 has no field) always as 0, with or without the popup. panda
+# does the same in the camera frames it forwards (hyundai_canfd_lfahda_hands_off_popup).
+# KOVA kova_handsoffpop_1213: 코바 조향 중 팝업 5·6 → 0, 추가 경고음은 늘 0(정할 것 3 B).
+LFAHDA_HANDS_OFF_POPUPS = (5, 6)
+
+
+def create_lfahda_cluster_copy(packer, CAN, lfahda, lateral_active, clear_hands_off=False):
   """The camera LFAHDA_CLUSTER (0x1E0) towards the cluster with only LFA_ICON (47|2, carrot DBC HDA_LFA_SymSta) drawn: green
   while openpilot steers, else the camera's value with green (2) shown gray (1). panda keeps the copy and puts only this field
-  into the camera frames it forwards (hyundai_canfd_lfahda_fwd_replace)."""
+  into the camera frames it forwards (hyundai_canfd_lfahda_fwd_replace). KOVA kova_handsoffpop_1213: with clear_hands_off the
+  hands-off popup (LFAHDA_HANDS_OFF_POPUPS) as 0, and the chime always as 0 (decision 3 B)."""
   values = dict(lfahda)
   if lateral_active:
     values["LFA_ICON"] = CCNC_LFA_ICON_ACTIVE
   elif values.get("LFA_ICON") == CCNC_LFA_ICON_ACTIVE:
     values["LFA_ICON"] = CCNC_LFA_ICON_READY
+  if clear_hands_off:  # KOVA kova_handsoffpop_1213
+    if values.get("NEW_SIGNAL_1") in LFAHDA_HANDS_OFF_POPUPS:
+      values["NEW_SIGNAL_1"] = 0
+    values["NEW_SIGNAL_3"] = 0
   return packer.make_can_msg("LFAHDA_CLUSTER", CAN.ECAN, values)
 
 
@@ -221,6 +235,10 @@ def create_ccnc_vibrate_copy(CAN, dat):
 # 1 KEEP_HANDS_ON_STEERING_WHEEL, 2 KEEP_HANDS_ON_STEERING_WHEEL_RED. The stock camera keeps running its own
 # hands-off timer while openpilot steers (IONIQ 9, 2026-11-27: 6 warnings in 46 min, red one with SOUNDS_2=3).
 CCNC_HANDS_ON_ALERTS = (1, 2)
+# KOVA kova_hands26_1214 (janpoo 12/14 09:23:06 'A'): CCNC_0x161 ALERTS_3 26 KEEP_HANDS_ON_STEERING_WHEEL (DBC VAL_ 353 ALERTS_3),
+# shown by the stock camera with the double chime at a lane change start while openpilot steered (rlog 00000819 seg66 08:30:40).
+# KOVA kova_hands26_1214: 카메라 ALERTS_3 26 '핸들을 잡으세요'(코바 조향 중 차선 변경 시작 때 두 번 울림과 함께 나옴).
+CCNC_KEEP_HANDS_ON_ALERT = 26
 # KOVA kova_stocklfachime_1209 (janpoo 12/09 00:39·01:26 'A'): CCNC_0x161 SOUNDS_4 2 DOUBLE CHIME (DBC VAL_ 353 SOUNDS_4). With
 # the stock LFA green flag (ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN) the stock camera believes it steers itself and sometimes
 # chimes twice with no text on the cluster (IONIQ 9 rlogs 2026-12-08: all 8 double chimes of 14 segments with the flag on;
@@ -499,6 +517,14 @@ def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_
   if clear_hands_on and values.get("ALERTS_2") in CCNC_HANDS_ON_ALERTS:
     values["ALERTS_2"] = 0
     values["SOUNDS_2"] = 0
+  # KOVA kova_hands26_1214 (janpoo 12/14 09:23:06 'A'): with stock_lfa_green and while openpilot steers (clear_hands_on) the ALERTS_3
+  # 26 hands-on text goes 0 too; the double chime check below then sees no text left. Panda never takes ALERTS_3 from this frame: it
+  # takes the camera's 26 to 0 itself only while this frame's LFA icon is green (lateral_active, the carcontroller.py lateral_hud;
+  # hyundai_canfd_ccnc_fwd_replace), otherwise the cluster keeps the camera text and so its chime. Other ALERTS_3 values, and every
+  # frame without the flag or while openpilot does not steer, stay.
+  # KOVA kova_hands26_1214: 초록 켬 ∧ 콤마 조향 중엔 사본도 ALERTS_3 26 → 0, 판다는 사본 LFA 초록일 때만 같은 장을 0(그 밖엔 카메라 글 그대로).
+  if stock_lfa_green and clear_hands_on and values.get("ALERTS_3") == CCNC_KEEP_HANDS_ON_ALERT:
+    values["ALERTS_3"] = 0
   # KOVA kova_lfapress2_1202: the 'press OK to enable lane change assist' text only (CCNC_LANE_CHANGE_OK_PROMPT)
   if (CLEAR_LANE_CHANGE_OK_PROMPT and clear_lane_change_prompt and
       values.get("ALERTS_2") == CCNC_LANE_CHANGE_OK_PROMPT):

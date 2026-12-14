@@ -215,7 +215,8 @@ static bool hyundai_canfd_touch_host_fresh(void) {
 // control (the host draws it while openpilot steers); otherwise the camera's value with green (2) shown gray (1).
 // The host LFAHDA_CLUSTER copy (bus 0) never goes out itself: panda keeps its LFA_ICON for HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US
 // and puts it into the camera frames it forwards to the cluster, with the camera counter and the checksum redone; every other
-// field (HDA_CntrlModSta, the sound HDA_LFA_WrnSnd, ...) stays the camera's.
+// field (HDA_CntrlModSta, the sound HDA_LFA_WrnSnd, ...) stays the camera's (KOVA kova_handsoffpop_1213: but the hands-off
+// popup and the sound HDA_LFA_WrnSnd while openpilot steers, hyundai_canfd_lfahda_hands_off_popup).
 // KOVA kova_lfagreen3_1208: 계기판 LFA 두 아이콘은 조향 허락 + 호스트 사본이 초록일 때만 초록, 아니면 카메라 값에서 초록만 회색.
 #define HYUNDAI_CANFD_LFA_ICON_GREEN 2U
 #define HYUNDAI_CANFD_LFA_ICON_GRAY 1U
@@ -266,6 +267,20 @@ static bool hyundai_canfd_lfahda_tx_kept(const CANPacket_t *msg) {
   return lfahda;
 }
 
+// KOVA kova_handsoffpop_1213 (janpoo 12/13 23:46:07 'ㄱ만 적용해도 될것같은데?', 12/14 00:02:27 '좋아', 00:40:51 '추천대로하자' = decision 3 B):
+// while openpilot steers (the LFA_ICON condition above: a fresh host green copy with lateral control) the camera hands-off popup
+// HDA_InfoPUDis (32|3, byte 4 bits 0-2; carrot DBC names, our DBC NEW_SIGNAL_1) 5 'Hands-off pop up' and 6 '... w/ sound' goes to
+// the cluster as 0, and the additional chime HDA_LFA_WrnSnd (49|2, byte 6 bits 1-2) always as 0, with or without the popup. Every
+// other field, and every frame while openpilot does not steer, as before (the camera counter, the checksum redone).
+// KOVA kova_handsoffpop_1213: 코바 조향 중(LFA 초록 조건)엔 카메라 손 놓음 팝업 5·6 → 0, 추가 경고음은 팝업과 상관없이 늘 0(정할 것 3 B).
+// 그 밖은 그대로.
+#define HYUNDAI_CANFD_LFAHDA_POPUP_HANDS_OFF 5U
+#define HYUNDAI_CANFD_LFAHDA_POPUP_HANDS_OFF_SOUND 6U
+static bool hyundai_canfd_lfahda_hands_off_popup(const uint8_t *data) {
+  const uint8_t popup = (uint8_t)(data[4] & 0x07U);
+  return (popup == HYUNDAI_CANFD_LFAHDA_POPUP_HANDS_OFF) || (popup == HYUNDAI_CANFD_LFAHDA_POPUP_HANDS_OFF_SOUND);
+}
+
 // safety_fwd_replace (LFAHDA_CLUSTER part): the camera frame on its way to the cluster, only with the flag
 static bool hyundai_canfd_lfahda_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced = false;
@@ -273,14 +288,28 @@ static bool hyundai_canfd_lfahda_fwd_replace(const CANPacket_t *msg, CANPacket_t
     const bool host_fresh = safety.hyundai_lfahda_host_seen &&
                             (safety_get_ts_elapsed(safety_ts, safety.hyundai_lfahda_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
     const uint8_t camera_icon = hyundai_canfd_lfahda_icon(msg->data);
+    // KOVA kova_handsoffpop_1213: the host green copy, named (it also says openpilot steers for the popup below)
+    const bool host_green = host_fresh && (safety.hyundai_lfahda_host_icon == HYUNDAI_CANFD_LFA_ICON_GREEN);
     // KOVA kova_lfamatch2_1209 (janpoo 12/09 21:03 판다 A): the 0x1E0 rule (the green blink also gray)
     // KOVA kova_lfamatch2_1209 (janpoo 12/09 21:03 판다 A): 0x1E0 규칙(초록 깜빡임도 회색)
-    const uint8_t icon = hyundai_canfd_lfahda_icon_shown(camera_icon,
-                                                         host_fresh && (safety.hyundai_lfahda_host_icon == HYUNDAI_CANFD_LFA_ICON_GREEN));
-    if (icon != camera_icon) {
+    const uint8_t icon = hyundai_canfd_lfahda_icon_shown(camera_icon, host_green);
+    // KOVA kova_handsoffpop_1213: openpilot steers = the green LFA_ICON condition (hyundai_canfd_lfa_icon_shown)
+    const bool steering = host_green && lateral_controls_allowed();
+    const bool popup_cleared = steering && hyundai_canfd_lfahda_hands_off_popup(msg->data);
+    // KOVA kova_handsoffpop_1213 (decision 3 B): the chime HDA_LFA_WrnSnd (byte 6 bits 1-2) as 0 while openpilot steers
+    const bool chime_cleared = steering && ((msg->data[6] & 0x06U) != 0U);
+    if ((icon != camera_icon) || popup_cleared || chime_cleared) {
       CANPacket_t out = *to_send;
       out.data[5] = (uint8_t)((out.data[5] & 0x7FU) | (uint8_t)((icon & 0x1U) << 7U));
       out.data[6] = (uint8_t)((out.data[6] & 0xFEU) | (uint8_t)((icon >> 1U) & 0x1U));
+      if (popup_cleared) {
+        // KOVA kova_handsoffpop_1213: HDA_InfoPUDis (byte 4 bits 0-2) as 0
+        out.data[4] = (uint8_t)(out.data[4] & 0xF8U);
+      }
+      if (chime_cleared) {
+        // KOVA kova_handsoffpop_1213 (decision 3 B): HDA_LFA_WrnSnd (byte 6 bits 1-2) as 0
+        out.data[6] = (uint8_t)(out.data[6] & 0xF9U);
+      }
       const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
       out.data[0] = (uint8_t)(chksum & 0xFFU);
       out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
@@ -1184,6 +1213,26 @@ static bool hyundai_canfd_ccnc_double_chime_cleared(const CANPacket_t *msg, cons
   return (camera_sound == HYUNDAI_CANFD_CCNC_DOUBLE_CHIME) && (host_sound == 0U) && hyundai_canfd_ccnc_alerts_hidden(out);
 }
 
+// KOVA kova_hands26_1214 (janpoo 12/14 09:23:06 'A'): CCNC_0x161 ALERTS_3 (139|5, byte 17 bits 3-7, text field 1 above) and its
+// KEEP_HANDS_ON_STEERING_WHEEL value (DBC VAL_ 353 ALERTS_3 26)
+// KOVA kova_hands26_1214: 카메라 글 칸 ALERTS_3(바이트 17 비트 3-7)과 그 '핸들을 잡으세요' 값 26.
+#define HYUNDAI_CANFD_CCNC_ALERTS_3 1U
+#define HYUNDAI_CANFD_CCNC_KEEP_HANDS_ON 26U
+
+// KOVA kova_hands26_1214: ALERTS_3 26 in the frame panda forwards goes 0 (only that field's bits, all in byte 17); every other
+// ALERTS_3 value and every other bit stays. True if it did.
+// KOVA kova_hands26_1214: 차로 갈 장의 ALERTS_3 가 26 일 때만 그 칸 0(다른 값·다른 비트 그대로).
+static bool hyundai_canfd_ccnc_keep_hands_on_clear(CANPacket_t *out) {
+  const uint8_t byte = hyundai_canfd_ccnc_text_byte(HYUNDAI_CANFD_CCNC_ALERTS_3);
+  const uint8_t value = hyundai_canfd_ccnc_text_value(HYUNDAI_CANFD_CCNC_ALERTS_3, out->data[byte], out->data[byte + 1U]);
+  const bool cleared = (value == HYUNDAI_CANFD_CCNC_KEEP_HANDS_ON);
+  if (cleared) {
+    const uint32_t bits = hyundai_canfd_ccnc_text_bits(HYUNDAI_CANFD_CCNC_ALERTS_3);
+    out->data[byte] = (uint8_t)(out->data[byte] & (uint8_t)(~(bits & 0xFFU)));
+  }
+  return cleared;
+}
+
 // safety_fwd_replace (CCNC part): the stock camera frame on its way to the cluster gets the kept host bits (see above)
 // KOVA kova_advmsg_1203: and with openpilot longitudinal never a listed stock text (hyundai_canfd_ccnc_texts_clear), also
 // without control or a host copy; the counter stays stock, the checksum is redone
@@ -1209,6 +1258,19 @@ static bool hyundai_canfd_ccnc_fwd_replace(const CANPacket_t *msg, CANPacket_t *
     }
     if (hyundai_canfd_adas_texts_clear_enabled()) {
       const bool cleared = hyundai_canfd_ccnc_texts_clear(&out);
+      replaced = replaced || cleared;
+    }
+    // KOVA kova_hands26_1214 (janpoo 12/14 09:23:06 'A'): with ALT_EXP_STOCK_LFA_GREEN (like the double chime below) and while
+    // openpilot steers by the green LFA_ICON condition (host_applied: lateral control and a fresh kept host copy, and the LFA_ICON
+    // in this frame green: with host_applied byte 28 is the copy's, HYUNDAI_CANFD_CCNC_HOST_BITS, and the LFA_ICON rule below keeps
+    // it, so it reads the same here; the host draws it green only while openpilot steers, as for the LFAHDA_CLUSTER hands-off
+    // popup) the camera's ALERTS_3 26 'keep hands on steering wheel' goes 0, with or without openpilot longitudinal (rlog
+    // 00000819 seg66 08:30:40.45: 80 frames, 3.96 s, with the double chime, at a lane change start while openpilot steered).
+    // With no text left the double chime check below then works as before; without the flag, host_applied or a green copy
+    // every frame is as before.
+    // KOVA kova_hands26_1214: 초록 비트 켬 + 코바 조향 중(조향 허락 + 새 사본 + 사본 LFA 초록)이면 카메라 ALERTS_3 26('핸들을 잡으세요')만 0, 아니면 그대로.
+    if (hyundai_canfd_stock_lfa_green_enabled() && host_applied && ((out.data[28] & 0xFU) == HYUNDAI_CANFD_LFA_ICON_GREEN)) {
+      const bool cleared = hyundai_canfd_ccnc_keep_hands_on_clear(&out);
       replaced = replaced || cleared;
     }
     // KOVA kova_lfagreen3_1208: with ALT_EXP_STOCK_LFA_GREEN the LFA_ICON (byte 28 bits 0-3) is green only from the kept host
