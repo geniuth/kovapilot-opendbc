@@ -1213,6 +1213,26 @@ static bool hyundai_canfd_ccnc_double_chime_cleared(const CANPacket_t *msg, cons
   return (camera_sound == HYUNDAI_CANFD_CCNC_DOUBLE_CHIME) && (host_sound == 0U) && hyundai_canfd_ccnc_alerts_hidden(out);
 }
 
+// KOVA kova_hands26_1214 (janpoo 12/14 09:23:06 'A'): CCNC_0x161 ALERTS_3 (139|5, byte 17 bits 3-7, text field 1 above) and its
+// KEEP_HANDS_ON_STEERING_WHEEL value (DBC VAL_ 353 ALERTS_3 26)
+// KOVA kova_hands26_1214: 카메라 글 칸 ALERTS_3(바이트 17 비트 3-7)과 그 '핸들을 잡으세요' 값 26.
+#define HYUNDAI_CANFD_CCNC_ALERTS_3 1U
+#define HYUNDAI_CANFD_CCNC_KEEP_HANDS_ON 26U
+
+// KOVA kova_hands26_1214: ALERTS_3 26 in the frame panda forwards goes 0 (only that field's bits, all in byte 17); every other
+// ALERTS_3 value and every other bit stays. True if it did.
+// KOVA kova_hands26_1214: 차로 갈 장의 ALERTS_3 가 26 일 때만 그 칸 0(다른 값·다른 비트 그대로).
+static bool hyundai_canfd_ccnc_keep_hands_on_clear(CANPacket_t *out) {
+  const uint8_t byte = hyundai_canfd_ccnc_text_byte(HYUNDAI_CANFD_CCNC_ALERTS_3);
+  const uint8_t value = hyundai_canfd_ccnc_text_value(HYUNDAI_CANFD_CCNC_ALERTS_3, out->data[byte], out->data[byte + 1U]);
+  const bool cleared = (value == HYUNDAI_CANFD_CCNC_KEEP_HANDS_ON);
+  if (cleared) {
+    const uint32_t bits = hyundai_canfd_ccnc_text_bits(HYUNDAI_CANFD_CCNC_ALERTS_3);
+    out->data[byte] = (uint8_t)(out->data[byte] & (uint8_t)(~(bits & 0xFFU)));
+  }
+  return cleared;
+}
+
 // safety_fwd_replace (CCNC part): the stock camera frame on its way to the cluster gets the kept host bits (see above)
 // KOVA kova_advmsg_1203: and with openpilot longitudinal never a listed stock text (hyundai_canfd_ccnc_texts_clear), also
 // without control or a host copy; the counter stays stock, the checksum is redone
@@ -1238,6 +1258,19 @@ static bool hyundai_canfd_ccnc_fwd_replace(const CANPacket_t *msg, CANPacket_t *
     }
     if (hyundai_canfd_adas_texts_clear_enabled()) {
       const bool cleared = hyundai_canfd_ccnc_texts_clear(&out);
+      replaced = replaced || cleared;
+    }
+    // KOVA kova_hands26_1214 (janpoo 12/14 09:23:06 'A'): with ALT_EXP_STOCK_LFA_GREEN (like the double chime below) and while
+    // openpilot steers by the green LFA_ICON condition (host_applied: lateral control and a fresh kept host copy, and the LFA_ICON
+    // in this frame green: with host_applied byte 28 is the copy's, HYUNDAI_CANFD_CCNC_HOST_BITS, and the LFA_ICON rule below keeps
+    // it, so it reads the same here; the host draws it green only while openpilot steers, as for the LFAHDA_CLUSTER hands-off
+    // popup) the camera's ALERTS_3 26 'keep hands on steering wheel' goes 0, with or without openpilot longitudinal (rlog
+    // 00000819 seg66 08:30:40.45: 80 frames, 3.96 s, with the double chime, at a lane change start while openpilot steered).
+    // With no text left the double chime check below then works as before; without the flag, host_applied or a green copy
+    // every frame is as before.
+    // KOVA kova_hands26_1214: 초록 비트 켬 + 코바 조향 중(조향 허락 + 새 사본 + 사본 LFA 초록)이면 카메라 ALERTS_3 26('핸들을 잡으세요')만 0, 아니면 그대로.
+    if (hyundai_canfd_stock_lfa_green_enabled() && host_applied && ((out.data[28] & 0xFU) == HYUNDAI_CANFD_LFA_ICON_GREEN)) {
+      const bool cleared = hyundai_canfd_ccnc_keep_hands_on_clear(&out);
       replaced = replaced || cleared;
     }
     // KOVA kova_lfagreen3_1208: with ALT_EXP_STOCK_LFA_GREEN the LFA_ICON (byte 28 bits 0-3) is green only from the kept host
