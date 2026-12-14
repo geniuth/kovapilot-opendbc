@@ -14,6 +14,7 @@ from opendbc.car import DT_CTRL  # KOVA kova_teslasoftovimpl_1211
 from opendbc.car.tesla.values import (GEN2_PAUSE_FAULT_GRACE, GEN2_PAUSE_RESUME_TIME, GEN2_PAUSE_RESUME_TORQUE,  # KOVA kova_teslasoftovimpl_1211
                                       TeslaSafetyFlags)
 from opendbc.car.tesla.stock_auto_cruise import AUTOSTEER_MENU_FRESH_NS, WHEEL_CANCEL_NS  # KOVA kova_teslaautocruiseimpl_1211
+from opendbc.car.tesla.stock_auto_cruise import WHEEL_RELEASE_CANCEL_NS  # KOVA kova_teslaliftfix_1214
 
 ButtonType = structs.CarState.ButtonEvent.Type  # KOVA kova_tesladm_1210
 GearShifter = structs.CarState.GearShifter  # KOVA kova_tesladm_1210
@@ -164,6 +165,11 @@ class CarState(CarStateBase):
     # KOVA kova_teslalongwheelimpl_1212: 콤마 종방향이면 판다가 순정 0x2B9 를 막아 차가 휠 누름의 순정 DAS 끄기(13)를 못 받음 → 이 칸이 참인 동안
     # KOVA kova_teslalongwheelimpl_1212: carcontroller 가 13 — TACC 켜진 중(정지 중 뺌) 진짜 누름 오름부터 TACC 꺼질 때까지·누름 뒤 0.6 s 까지
     self.gen2_wheel_cancel_request = False
+    # KOVA kova_teslaliftfix_1214 (janpoo 12/14 21:38:52 '1. A', 1582014010700726313): the stock order - nothing while the wheel is held,
+    # that press (armed at it, not at standstill) cancels from its release while TACC is still engaged, for WHEEL_RELEASE_CANCEL_NS
+    # KOVA kova_teslaliftfix_1214: 순정 순서 — 누르는 동안 13 0, 그 누름(정지 중 뺌)을 뗀 때 TACC 가 켜져 있으면 그때부터 0.35 s 13
+    self.gen2_wheel_release_armed = False
+    self.gen2_wheel_release_nanos = 0
 
   def update_gen2_wheel(self, ret: structs.CarState, cp_party, cp_vehicle, cruise_state: int, tacc: bool) -> None:
     """KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 22:02:10): every page 1 frame of 0x3C2 on bus 1 in this update in order (at this
@@ -171,10 +177,13 @@ class CarState(CarStateBase):
     is engaged marks the press; TACC off within WHEEL_CANCEL_NS of it is the wheel cancel (carState.kovaWheelCancel). Our own press
     frames come back as sent frames (src 129), not on bus 1, so they are no driver press.
     KOVA kova_teslaautocruiseimpl_1211: 이번 갱신 버스 1 page 1 장마다 — 진짜 누름 장이면 나이 0, TACC 켜진 중 누름 시각,
-    그 뒤 0.6 s 안 TACC 꺼짐 = 휠로 끔."""
+    그 뒤 0.6 s 안 TACC 꺼짐 = 휠로 끔.
+    KOVA kova_teslaliftfix_1214: with openpilot longitudinal the 13 request and the wheel cancel count from the release of that press
+    (13 for WHEEL_RELEASE_CANCEL_NS, kovaWheelCancel = TACC off within WHEEL_CANCEL_NS of the release) / 콤마 종방향이면 13·휠로 끔 기준 = 뗌."""
     now = cp_vehicle.last_update_nanos
     self.gen2_swc_driver_age += 1
     frames = cp_vehicle.vl_all["VCLEFT_switchStatus"]
+    op_long = self.CP.openpilotLongitudinalControl  # KOVA kova_teslaliftfix_1214
     for page, right in zip(frames["VCLEFT_switchStatusIndex"], frames["VCLEFT_swcRightPressed"], strict=True):
       if page != 1:
         continue
@@ -182,13 +191,25 @@ class CarState(CarStateBase):
       if pressed:
         self.gen2_swc_driver_age = 0
         if not self.gen2_swc_right_prev and (tacc or self.gen2_tacc_engaged):
-          self.gen2_wheel_press_nanos = now
+          # KOVA kova_teslaliftfix_1214: with openpilot longitudinal the wheel cancel counts from the release (the 13 start) below
+          # KOVA kova_teslaliftfix_1214: 콤마 종방향이면 휠로 끔(kovaWheelCancel) 기준 = 아래 뗌(13 시작), 콤마 종방향 끔이면 누름 그대로
+          if not op_long:
+            self.gen2_wheel_press_nanos = now
           # KOVA kova_teslalongwheelimpl_1212: not at standstill (its stock meaning is not in the logs) / 정지 중 누름은 뺌(순정 뜻 미확인)
-          self.gen2_wheel_cancel_request = self.can_define.dv["DI_state"]["DI_cruiseState"].get(cruise_state) != "STANDSTILL"
+          # KOVA kova_teslaliftfix_1214: armed for its release / 뗄 때를 기다림
+          self.gen2_wheel_release_armed = self.can_define.dv["DI_state"]["DI_cruiseState"].get(cruise_state) != "STANDSTILL"
+      elif self.gen2_swc_right_prev and self.gen2_wheel_release_armed:
+        # KOVA kova_teslaliftfix_1214: the release of that press - 13 from here while TACC is still engaged (already off: none)
+        # KOVA kova_teslaliftfix_1214: 그 누름을 뗀 장 — TACC 가 아직 켜져 있으면 여기서 13 시작(이미 꺼졌으면 0)
+        self.gen2_wheel_release_armed = False
+        if tacc:
+          self.gen2_wheel_release_nanos = now
+          if op_long:
+            self.gen2_wheel_press_nanos = now
       self.gen2_swc_right_prev = pressed
-    # KOVA kova_teslalongwheelimpl_1212: one window per press, it ends when TACC is off or WHEEL_CANCEL_NS after the press
-    # KOVA kova_teslalongwheelimpl_1212: 누름 하나에 한 창 — TACC 꺼지거나 누름 뒤 0.6 s 넘으면 끝(다시 켜져도 안 살아남)
-    self.gen2_wheel_cancel_request = self.gen2_wheel_cancel_request and tacc and now - self.gen2_wheel_press_nanos <= WHEEL_CANCEL_NS
+    # KOVA kova_teslaliftfix_1214: one window per release, WHEEL_RELEASE_CANCEL_NS from it, also when TACC is off first
+    # KOVA kova_teslaliftfix_1214: 뗌 하나에 한 창 — 뗀 뒤 0.35 s(TACC 가 먼저 꺼져도 다 채움)
+    self.gen2_wheel_cancel_request = self.gen2_wheel_release_nanos > 0 and now - self.gen2_wheel_release_nanos <= WHEEL_RELEASE_CANCEL_NS
     self.gen2_wheel_cancel = self.gen2_tacc_engaged and not tacc and self.gen2_wheel_press_nanos > 0 and \
       now - self.gen2_wheel_press_nanos <= WHEEL_CANCEL_NS
     self.gen2_tacc_engaged = tacc

@@ -85,6 +85,12 @@ def presses(rows):
   return sum(len(ours) for _, ours in rows)
 
 
+def tap(car, held: float = 0.5, after: float = 0.5, **kw):
+  """KOVA kova_teslaliftfix_1214 (janpoo 12/14 21:38:52 '2. A', 1582014010700726313): the press is at the accelerator release now -
+  held seconds pressed, then after seconds released (kw in both); the rows of both. KOVA: 누름은 이제 악셀을 뗄 때 — 밟음→뗌 줄."""
+  return car.run(held, gas=True, **kw) + car.run(after, **kw)
+
+
 class TestSupport(unittest.TestCase):
   def test_supported_cars(self):
     self.assertTrue(tesla_auto_cruise_supported(CP_with()))
@@ -124,23 +130,26 @@ class TestPress(unittest.TestCase):
     self.car.run(1.5)  # standby, menu off, 40 km/h, no accelerator
 
   def test_one_press_at_the_accelerator_press(self):
-    rows = self.car.run(0.5, gas=True)
+    # KOVA kova_teslaliftfix_1214: none while held, one within 0.4 s of the release (it was the press) / 밟는 동안 0, 뗀 뒤 0.4 s 안 한 번
+    self.assertEqual(0, presses(self.car.run(0.5, gas=True)))
+    rows = self.car.run(0.5)
     self.assertEqual(1, presses(rows))
     first = next(i for i, (_, ours) in enumerate(rows) if ours)
     self.assertLessEqual(first, 40)  # within 0.4 s
     self.assertEqual([(PRESS_FRAME, CANBUS.vehicle)], [(bytes(s[1]), s[2]) for s in rows[first][1]])
     # in the update of a real idle frame
     self.assertEqual(0, (self.car.frame - len(rows) + first) % 10)
-    # held: no second press, also after 1.5 s
-    self.assertEqual(0, presses(self.car.run(3.0, gas=True)))
+    # released: no second press, also after 1.5 s (KOVA kova_teslaliftfix_1214: was held)
+    self.assertEqual(0, presses(self.car.run(3.0)))
 
   def test_again_after_a_new_accelerator_press(self):
-    self.assertEqual(1, presses(self.car.run(0.5, gas=True)))
+    # KOVA kova_teslaliftfix_1214: the same at the releases (tap) / 뗌마다
+    self.assertEqual(1, presses(tap(self.car)))
     self.car.run(1.5)
-    self.assertEqual(1, presses(self.car.run(0.5, gas=True)))
+    self.assertEqual(1, presses(tap(self.car)))
     # a new press within 1.5 s of ours waits (gap), then no press outside its 0.4 s window
     self.car.run(0.3)
-    self.assertEqual(0, presses(self.car.run(0.5, gas=True)))
+    self.assertEqual(0, presses(tap(self.car, held=0.1)))
 
   def test_window_is_the_first_0_4_s(self):
     # the accelerator press starts while a condition fails (brake) and that clears 0.5 s later: no press for that press
@@ -156,17 +165,17 @@ class TestPress(unittest.TestCase):
       with self.subTest(case=name):
         car = Car(CP_with())
         car.run(1.5, **kw)
-        self.assertEqual(0, presses(car.run(0.5, gas=True, **kw)))
+        self.assertEqual(0, presses(tap(car, **kw)))  # KOVA kova_teslaliftfix_1214: pressed and released with it / 그 조건에서 밟고 뗌
         # the same car presses once the condition is gone (a new accelerator press)
         car.run(0.5)
-        self.assertEqual(1, presses(car.run(0.5, gas=True)), name)
+        self.assertEqual(1, presses(tap(car)), name)
 
   def test_passing_values(self):
     for name, kw in {"kph_26": dict(kph=26.0), "angle_69": dict(angle=69.0), "angle_-69": dict(angle=-69.0)}.items():
       with self.subTest(case=name):
         car = Car(CP_with())
         car.run(1.5, **kw)
-        self.assertEqual(1, presses(car.run(0.5, gas=True, **kw)))
+        self.assertEqual(1, presses(tap(car, **kw)))  # KOVA kova_teslaliftfix_1214: at the release
 
   def test_idle_frame_byte_for_byte(self):
     for other in ("2955000000003900", "2955000200002100", "2955000100003100", "2955800000003100", "2956000000003100",
@@ -183,10 +192,11 @@ class TestPress(unittest.TestCase):
 
   def test_accelerator_held_from_the_first_update_is_no_press(self):
     # card start or restart while the accelerator is held: only a press seen from released with valid CAN counts
+    # KOVA kova_teslaliftfix_1214: none while held; its release (seen with valid CAN) is a release / 밟는 동안 0, 그 뗌은 뗌
     car = Car(CP_with())
     self.assertEqual(0, presses(car.run(2.0, gas=True)))
-    car.run(0.2)
-    self.assertEqual(1, presses(car.run(0.5, gas=True)))
+    self.assertEqual(1, presses(car.run(0.2)))
+    self.assertEqual(0, presses(car.run(0.5, gas=True)))
 
   def test_press_while_can_not_valid_is_no_press_moment(self):
     ac = TeslaAutoCruise()
@@ -203,34 +213,36 @@ class TestPress(unittest.TestCase):
     self.assertEqual([None] * 48, out)
 
   def test_menu_unread(self):
+    # KOVA kova_teslaliftfix_1214: pressed, then released while the menu is unread: none; read off: the next release presses
     ac = TeslaAutoCruise()
     cs = fake_cs(menu=None)
-    ac.update(0, cs, True, False)
     cs.out.gasPressed = True
+    ac.update(0, cs, True, False)
+    cs.out.gasPressed = False
     out = []
     for frame in range(1, 50):
       ac.page1_frame = IDLE_FRAME
       out.append(ac.update(frame, cs, True, False))
     self.assertEqual([None] * 49, out)
     cs.gen2_autosteer_menu = False
-    cs.out.gasPressed = False
-    ac.update(200, cs, True, False)
     cs.out.gasPressed = True
+    ac.update(200, cs, True, False)
+    cs.out.gasPressed = False
     ac.page1_frame = IDLE_FRAME
     self.assertEqual(PRESS_FRAME, ac.update(201, cs, True, False))
 
   def test_driver_press_within_1_s(self):
     self.car.tick(PRESS_FRAME)  # the driver presses in standby (TACC would come on: here it stays standby)
-    self.car.run(0.5)
-    self.assertEqual(0, presses(self.car.run(0.5, gas=True)))  # 0.5-1.0 s after it
-    self.car.run(0.6)
-    self.assertEqual(1, presses(self.car.run(0.5, gas=True)))
+    self.car.run(0.5, gas=True)  # KOVA kova_teslaliftfix_1214: the accelerator released 0.5 s after it
+    self.assertEqual(0, presses(self.car.run(0.5)))  # 0.5-1.0 s after it
+    self.car.run(0.6, gas=True)
+    self.assertEqual(1, presses(self.car.run(0.5)))
 
   def test_openpilot_longitudinal_the_same(self):
     car = Car(CP_with(alpha_long=True))
     car.run(1.5)
-    self.assertEqual(1, presses(car.run(0.5, gas=True)))
-    self.assertEqual(0, presses(car.run(0.5, gas=True, cruise=ENABLED)))
+    self.assertEqual(1, presses(tap(car)))  # KOVA kova_teslaliftfix_1214: at the release
+    self.assertEqual(0, presses(tap(car, cruise=ENABLED)))
 
 
 def fake_cs(menu=False):
@@ -257,26 +269,26 @@ class TestWheelCancel(unittest.TestCase):
     rows = self.car.run(0.28, cruise=ENABLED) + self.car.run(0.5, cruise=STANDBY)
     cancels = [i for i, (cs, _) in enumerate(rows) if cs.kovaWheelCancel]
     self.assertEqual([28], cancels)  # only the update TACC went off
-    # locked: no press at the next accelerator presses
-    self.assertEqual(0, presses(self.car.run(0.5, gas=True)))
+    # locked: no press at the next accelerator presses (KOVA kova_teslaliftfix_1214: at the releases, tap)
+    self.assertEqual(0, presses(tap(self.car)))
     self.car.run(2.0)
-    self.assertEqual(0, presses(self.car.run(0.5, gas=True)))
+    self.assertEqual(0, presses(tap(self.car)))
     # Park unlocks
     self.car.run(0.5, gear=P, kph=0.0)
     self.car.run(1.0)
-    self.assertEqual(1, presses(self.car.run(0.5, gas=True)))
+    self.assertEqual(1, presses(tap(self.car)))
 
   def test_tacc_on_again_unlocks(self):
     self.engaged()
     self.car.tick(PRESS_FRAME, cruise=ENABLED)
     self.car.run(0.3, cruise=ENABLED)
     self.car.run(1.0)
-    self.assertEqual(0, presses(self.car.run(0.5, gas=True)))
+    self.assertEqual(0, presses(tap(self.car)))  # KOVA kova_teslaliftfix_1214: tap (the release)
     self.car.run(1.5)
     self.car.tick(PRESS_FRAME)  # the driver turns it on again
     self.engaged(0.5)
     self.car.run(1.5)  # brake or anything ends it
-    self.assertEqual(1, presses(self.car.run(0.5, gas=True)))
+    self.assertEqual(1, presses(tap(self.car)))
 
   def test_over_0_6_s_or_no_off_is_none(self):
     self.engaged()
@@ -284,13 +296,13 @@ class TestWheelCancel(unittest.TestCase):
     rows = self.car.run(0.61, cruise=ENABLED) + self.car.run(0.3)
     self.assertFalse(any(cs.kovaWheelCancel for cs, _ in rows))
     self.car.run(0.3)  # 1.05 s after the driver press
-    self.assertEqual(1, presses(self.car.run(0.5, gas=True)))  # no lock
+    self.assertEqual(1, presses(tap(self.car)))  # no lock (KOVA kova_teslaliftfix_1214: tap)
 
   def test_brake_off_is_none_and_no_lock(self):
     self.engaged()
     rows = self.car.run(0.1, cruise=ENABLED, brake=True) + self.car.run(1.5)
     self.assertFalse(any(cs.kovaWheelCancel for cs, _ in rows))
-    self.assertEqual(1, presses(self.car.run(0.5, gas=True)))
+    self.assertEqual(1, presses(tap(self.car)))  # KOVA kova_teslaliftfix_1214: tap
 
   def test_override_press_counts(self):
     self.car.run(0.5, cruise=OVERRIDE, gas=True)
@@ -339,11 +351,22 @@ class TestCarControllerAndPanda(unittest.TestCase):
               safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat))
           return orig_update(can_packets)
         car.CI.update = update
-        for kw in ({}, {"gas": True}, {}, {"gas": True}, {"cruise": ENABLED}, {"gas": True}, {}, {"gas": True}):
+        results: list[bool] = []
+        orig_apply = car.CI.apply
+
+        def apply(cc, t, orig_apply=orig_apply, safety=safety, results=results):
+          # KOVA kova_teslaliftfix_1214: each press to panda in the update it is sent - the press is after the release now, so the panda
+          # time at the end of a 1.6 s part is no longer the press time / 누름은 이제 뗀 뒤 → 보낸 그 갱신에 판다에 댐
+          actuators, sends = orig_apply(cc, t)
+          results.extend(bool(safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, dat))) for addr, dat, bus in sends if addr == SWC_ADDR)
+          return actuators, sends
+        car.CI.apply = apply
+        # KOVA kova_teslaliftfix_1214: + {} at the end (the last release presses) / 끝에 {} 더함(마지막 뗌)
+        for kw in ({}, {"gas": True}, {}, {"gas": True}, {"cruise": ENABLED}, {"gas": True}, {}, {"gas": True}, {}):
           for _cs, ours in car.run(1.6, **kw):
-            for addr, dat, bus in ours:
-              sent += 1
-              blocked += not safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, dat))
+            sent += len(ours)
+        blocked = results.count(False)
+        self.assertEqual(sent, len(results))
         self.assertGreaterEqual(sent, 3)
         self.assertEqual(0, blocked)
 

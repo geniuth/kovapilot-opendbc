@@ -26,6 +26,7 @@ from opendbc.car.tesla.stock_auto_cruise import IDLE_FRAME, PRESS_FRAME, SWC_ADD
 from opendbc.car.tesla.tests import test_tesla_hw45_lateral_1210 as lateral_1210
 from opendbc.car.tesla.tests.test_gen2_layout import gen1_fingerprint, gen2_fingerprint, get_params
 from opendbc.car.tesla.tests.test_tesla_hw45_auto_cruise_1211 import AUTO, ENABLED, STEP_NS, Car, CP_with, presses
+from opendbc.car.tesla.tests.test_tesla_hw45_auto_cruise_1211 import tap  # KOVA kova_teslaliftfix_1214
 from opendbc.car.tesla.values import CANBUS, CAR
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
@@ -86,13 +87,15 @@ class TestCardOrder(unittest.TestCase):
         car = Sends(CP_with(alt_exp=0, alpha_long=alpha_long), card_flags=AUTO)
         self.assertTrue(car.CI.CP.alternativeExperience & AUTO)
         car.run(1.5)  # standby, menu off, 40 km/h, no accelerator
-        rows = car.run(0.5, gas=True)
+        # KOVA kova_teslaliftfix_1214: none while held, at the release (it was the press) / 밟는 동안 0, 뗄 때
+        self.assertEqual(0, presses(car.run(0.5, gas=True)))
+        rows = car.run(0.5)
         self.assertEqual(1, presses(rows))
         first = next(i for i, (_, ours) in enumerate(rows) if ours)
         self.assertLessEqual(first, 40)  # within 0.4 s
         self.assertEqual([(PRESS_FRAME, CANBUS.vehicle)], [(bytes(s[1]), s[2]) for s in rows[first][1]])
         self.assertEqual(0, (car.frame - len(rows) + first) % 10)  # in the update of a real idle frame
-        self.assertEqual(0, presses(car.run(3.0, gas=True)))  # held: no second press, also after 1.5 s
+        self.assertEqual(0, presses(car.run(3.0)))  # released: no second press, also after 1.5 s
 
   def test_every_frame_as_in_the_order_before(self):
     for alpha_long in (False, True):
@@ -127,7 +130,7 @@ class TestCardOrder(unittest.TestCase):
         self.assertIsInstance(made, TeslaAutoCruise)
         car.CI.CP.alternativeExperience &= ~AUTO  # read at __init__: a change after it changes nothing (as before)
         car.run(1.5)
-        self.assertEqual(1, presses(car.run(0.5, gas=True)))
+        self.assertEqual(1, presses(tap(car)))  # KOVA kova_teslaliftfix_1214: tap (the release)
         self.assertIs(made, car.CI.CC.auto_cruise)
         CC = CarInterface(CP_with(alpha_long=alpha_long)).CC
         self.assertIsInstance(CC.auto_cruise, TeslaAutoCruise)  # right after the CarInterface, before any update
@@ -152,13 +155,13 @@ class TestCardOrder(unittest.TestCase):
         self.assertIsInstance(made, TeslaAutoCruise)
         car.CI.CP.alternativeExperience &= ~AUTO
         car.run(1.5)
-        self.assertEqual(1, presses(car.run(0.5, gas=True)))
+        self.assertEqual(1, presses(tap(car)))  # KOVA kova_teslaliftfix_1214: tap (the release)
         self.assertIs(made, car.CI.CC.auto_cruise)
       with self.subTest(alpha_long=alpha_long, case="set after the first use"):
         car = Sends(CP_with(alt_exp=0, alpha_long=alpha_long), card_flags=0)
         car.CI.CP.alternativeExperience |= AUTO
         car.run(1.5)
-        self.assertEqual(0, presses(car.run(0.5, gas=True)))
+        self.assertEqual(0, presses(tap(car)))  # KOVA kova_teslaliftfix_1214: tap
         self.assertIsNone(car.CI.CC.auto_cruise)
         self.assertEqual(0, sent_3c2(car))
 
@@ -168,9 +171,9 @@ class TestCardOrder(unittest.TestCase):
       with self.subTest(**kw):
         car = Sends(CP_with(alt_exp=0), card_flags=AUTO)
         car.run(1.5, **kw)
-        self.assertEqual(0, presses(car.run(0.5, gas=True, **kw)))
+        self.assertEqual(0, presses(tap(car, **kw)))  # KOVA kova_teslaliftfix_1214: pressed and released with it
         car.run(0.5)
-        self.assertEqual(1, presses(car.run(0.5, gas=True)))
+        self.assertEqual(1, presses(tap(car)))
 
 
 class TestOtherTeslas(unittest.TestCase):

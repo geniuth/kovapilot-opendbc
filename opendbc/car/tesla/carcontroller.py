@@ -201,6 +201,9 @@ class CarController(CarControllerBase):
         # from the next DAS_control until TACC is off or 0.6 s after the press; only the state changes, the rest of the frame stays
         # KOVA kova_teslalongwheelimpl_1212: TACC 켜진 중 진짜 오른쪽 휠 누름 = 끔(13), 순정 DAS 처럼 — 다음 0x2B9 부터 TACC 꺼질 때까지·누름 뒤 0.6 s 까지,
         # KOVA kova_teslalongwheelimpl_1212: 상태 값만(보내는 때·카운터·가속 칸 그대로)
+        # KOVA kova_teslaliftfix_1214 (janpoo 12/14 21:38:52 '1. A', 1582014010700726313): the window is now the stock order - none while the
+        # wheel is held, from the release of that press for 0.35 s, also after TACC is off (carstate)
+        # KOVA kova_teslaliftfix_1214: 이제 순정 순서 — 누르는 동안 0, 그 누름을 뗀 때부터 0.35 s(TACC 가 먼저 꺼져도, carstate)
         if CS.gen2_wheel_cancel_request:
           state = 13
         accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))

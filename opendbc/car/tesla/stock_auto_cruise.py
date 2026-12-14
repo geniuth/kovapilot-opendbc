@@ -23,6 +23,10 @@ KOVA kova_teslaautocruiseimpl_1211: 테슬라 HW4.5 자동 크루즈 1단계 시
 종방향 둘 다. 악셀을 밟는 순간(0.4 s 안 한 번) 차 메뉴 오토스티어 끔(0x293 을 못 읽으면 안 누름)·D·TACC 대기(1)·브레이크 뗌·시속 25 넘음·
 핸들 70° 밑·깜빡이 끔·CAN 유효·콤마 진입 막힘 없음·이번 갱신 진짜 쉼 장이 바이트까지 같음·진짜 누름 뒤 1 s·앞 누름 뒤 1.5 s·잠금 없음이면
 버스 1 에 누름 장 한 장. 휠로 끈 뒤엔 P 까지 안 누름(TACC 다시 켜지면 풀림), 브레이크로 꺼진 뒤엔 다음 악셀에 다시.
+KOVA kova_teslaliftfix_1214 (janpoo 12/14 21:38:52 '1. A / 2. A', 1582014010700726313 = 1582009695814811860 2 A): the moment is now the
+accelerator release (within GAS_PRESS_S after it, once per release, no press while the accelerator is held), so the car's set speed is
+the speed at the release; MIN_SPEED and the other conditions are read then. KOVA kova_teslaliftfix_1214: 악셀 '밟는 순간' → '뗄 때'(뗀 뒤
+0.4 s 안 한 번, 밟는 동안 누름 0) — 설정 속도 = 뗀 때 속도, 시속 25 ·그 밖 조건은 뗄 때 봄.
 """
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.kova_flags import kova_flags
@@ -42,6 +46,9 @@ MIN_SPEED = 25.0 / 3.6      # m/s, the slowest TACC start of the logs was 24 km/
 MAX_STEERING_ANGLE_DEG = 70.0
 AUTOSTEER_MENU_FRESH_NS = 1_000_000_000  # 0x293 comes every 0.5 s (longest gap 0.512 s in the 12/10 and 12/11 logs)
 WHEEL_CANCEL_NS = 600_000_000            # a press while engaged ended TACC 0.29 s later in the logs
+# KOVA kova_teslaliftfix_1214: with openpilot longitudinal the 13 window from the release of a press while engaged (the stock DAS sent
+# 13 for 0.35 s, 12/11 route 21) / 콤마 종방향 — 켜진 중 누름을 뗀 뒤 13 을 보내는 길이(순정 DAS 0.35 s)
+WHEEL_RELEASE_CANCEL_NS = 350_000_000
 
 
 def tesla_auto_cruise_supported(CP) -> bool:
@@ -63,7 +70,7 @@ class TeslaAutoCruise:
   def __init__(self):
     self.page1_frame: bytes | None = None  # the last real page 1 frame of bus 1 in this update (observe)
     self.gas_prev: bool | None = None      # None until the first update: the accelerator held then is no press moment
-    self.gas_frame: int | None = None      # start of the accelerator press that may press once
+    self.gas_frame: int | None = None      # start of the accelerator press that may press once (kova_teslaliftfix_1214: its release)
     self.press_frame: int | None = None    # our last press
     self.tacc_prev = False
     self.locked = False
@@ -92,7 +99,11 @@ class TeslaAutoCruise:
     gas = bool(out.gasPressed)
     if self.gas_prev is None or not out.canValid:
       self.gas_prev = gas  # card start or restart, CAN not valid: only a press seen from released with valid CAN counts
-    if gas and not self.gas_prev:
+    # KOVA kova_teslaliftfix_1214 (janpoo 12/14 21:38:52 '2. A'): the window starts at the accelerator release, none while it is held
+    # KOVA kova_teslaliftfix_1214: 악셀을 뗄 때 창 시작, 밟는 동안엔 창 없음
+    if gas:
+      self.gas_frame = None
+    elif self.gas_prev:
       self.gas_frame = frame
     self.gas_prev = gas
     page1, self.page1_frame = self.page1_frame, None

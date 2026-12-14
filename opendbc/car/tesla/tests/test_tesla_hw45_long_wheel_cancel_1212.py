@@ -27,6 +27,15 @@ ACC_ON, ACC_CANCEL = 4, 13  # DAS_accState
 UNAVAILABLE, STANDBY, ENABLED, STANDSTILL, OVERRIDE, FAULT, PRE_FAULT, PRE_CANCEL = range(8)  # DI_cruiseState (tesla_model3_party.dbc)
 D, P = 4, 1  # DI_gear
 WINDOW_STEPS = 60  # 0.6 s of 10 ms updates (WHEEL_CANCEL_NS)
+# KOVA kova_teslaliftfix_1214 (janpoo 12/14 21:38:52 '1. A', 1582014010700726313): the 13 window is now from the release of the press
+# (the next real idle frame) for 0.35 s (WHEEL_RELEASE_CANCEL_NS), nothing while held / 이제 뗀 장부터 0.35 s, 누르는 동안 0
+RELEASE_STEPS = 35
+
+
+def release_step(car, step: int) -> int:
+  """KOVA kova_teslaliftfix_1214: the controller step of the first real idle frame after controller step (drive puts one every 10 updates)"""
+  offset = car.frame - car.steps
+  return next(s for s in range(step + 1, step + 11) if (s + offset) % 10 == 0)
 
 
 def acc_state(dat: bytes) -> int:
@@ -115,16 +124,18 @@ def long_car(alt_exp=0, panda=False):
 class TestPressWhileEngaged(unittest.TestCase):
   def test_enabled_press_cancels_from_the_next_frame_for_0_6_s(self):
     # ① + ④: the next DAS_control after the press update is 13, for 0.6 s while TACC stays on (the car did not follow), then 4
+    # KOVA kova_teslaliftfix_1214: now 4 while held, 13 from the release update for 0.35 s (9 frames), then 4 / 뗀 장부터 0.35 s
     car = long_car()
     p = car.press(cruise=ENABLED)
     car.drive(1.5, cruise=ENABLED)
+    r = release_step(car, p) - p
     self.assertEqual({ACC_ON}, {acc_state(dat) for s, dat in car.das if s < p})
     rows = car.states_from(p)
-    self.assertLessEqual(rows[0][0], 3)
-    self.assertEqual(ACC_CANCEL, rows[0][1])
+    first = next(after for after, state in rows if state == ACC_CANCEL)
+    self.assertLessEqual(first - r, 3)
     for after, state in rows:
-      self.assertEqual(ACC_CANCEL if after <= WINDOW_STEPS else ACC_ON, state, after)
-    self.assertIn(sum(state == ACC_CANCEL for _, state in rows), (15, 16))
+      self.assertEqual(ACC_CANCEL if r <= after <= r + RELEASE_STEPS else ACC_ON, state, after)
+    self.assertEqual(9, sum(state == ACC_CANCEL for _, state in rows))
 
   def test_only_the_state_changes(self):
     # the 13 frames are the frames a car without the press sends (timing, counter, set speed, accel, jerk), but the state
@@ -146,7 +157,7 @@ class TestPressWhileEngaged(unittest.TestCase):
         self.assertEqual(checksum & 0xFF, dat[7])
       else:
         self.assertEqual(dat, ref)
-    self.assertGreaterEqual(cancels, 15)
+    self.assertEqual(9, cancels)  # KOVA kova_teslaliftfix_1214: 0.35 s from the release (was 0.6 s, at least 15)
     counters = [counter(dat) for _, dat in car.das]
     self.assertEqual(counters, [(counters[0] + i) % 8 for i in range(len(counters))])
 
@@ -160,20 +171,24 @@ class TestPressWhileEngaged(unittest.TestCase):
         p = car.press(cruise=state, gas=state == OVERRIDE)
         car.drive(0.3, cruise=state, gas=state == OVERRIDE)
         cancels = [after for after, s in car.states_from(p) if s == ACC_CANCEL]
+        r = release_step(car, p) - p  # KOVA kova_teslaliftfix_1214: from the release
         if state in (ENABLED, OVERRIDE, PRE_FAULT, PRE_CANCEL):
           self.assertTrue(cancels)
-          self.assertLessEqual(cancels[0], 3)
+          self.assertLessEqual(r, cancels[0])
+          self.assertLessEqual(cancels[0] - r, 3)
         else:
           self.assertEqual([], cancels)
 
   def test_tacc_off_ends_it_at_the_next_frame(self):
     # ③: TACC off in the update 0.05 s after the press: every frame from that update on is 4
+    # KOVA kova_teslaliftfix_1214: off before the release (0.1 s): no 13 at all (was 13 until off) / 뗄 때 이미 꺼짐 = 13 0
     car = long_car()
     p = car.press(cruise=ENABLED)
     car.drive(0.04, cruise=ENABLED)
     off = car.steps
     car.drive(1.0, cruise=STANDBY)
-    self.assertTrue(all(s == ACC_CANCEL for after, s in car.states_from(p) if after < off - p))
+    self.assertLess(off, release_step(car, p))
+    self.assertTrue(all(s == ACC_ON for after, s in car.states_from(p) if after < off - p))
     self.assertEqual({ACC_ON}, {s for _, s in car.states_from(off)})
 
   def test_standby_and_standstill_press(self):
@@ -192,23 +207,28 @@ class TestPressWhileEngaged(unittest.TestCase):
 
   def test_long_press_is_one_window(self):
     # ⑦: held 2 s (press frames every 0.1 s) while TACC stays on: one 0.6 s window from the rising press
+    # KOVA kova_teslaliftfix_1214: 4 while held 2 s, one 0.35 s window from the release / 길게 눌러도 뗀 뒤 한 창
     car = long_car()
     p = car.press(cruise=ENABLED)
     car.drive(2.0, swc=PRESS_FRAME, cruise=ENABLED)
+    r = release_step(car, car.steps - 1) - p
     car.drive(1.0, cruise=ENABLED)
     for after, state in car.states_from(p):
-      self.assertEqual(ACC_CANCEL if after <= WINDOW_STEPS else ACC_ON, state, after)
+      self.assertEqual(ACC_CANCEL if r <= after <= r + RELEASE_STEPS else ACC_ON, state, after)
 
   def test_new_press_after_the_window_is_a_new_window(self):
     # the car did not follow the first 13: 4 after 0.6 s, and a press after that cancels again
+    # KOVA kova_teslaliftfix_1214: 4 after 0.35 s from the first release, the second press 4 until its release, then 13
     car = long_car()
     car.press(cruise=ENABLED)
     car.drive(1.0, cruise=ENABLED)
     p = car.press(cruise=ENABLED)
     car.drive(0.3, cruise=ENABLED)
     rows = car.states_from(p)
-    self.assertEqual(ACC_CANCEL, rows[0][1])
-    self.assertTrue(all(s == ACC_CANCEL for _, s in rows))
+    r = release_step(car, p) - p
+    self.assertTrue(all(s == ACC_ON for after, s in rows if after < r))
+    self.assertTrue(any(s == ACC_CANCEL for _, s in rows))
+    self.assertTrue(all(s == ACC_CANCEL for after, s in rows if after >= r))
 
 
 class TestNotOurPress(unittest.TestCase):
@@ -225,10 +245,12 @@ class TestNotOurPress(unittest.TestCase):
     car = LongCar(CP_with(alt_exp=AUTO, alpha_long=True))
     car.drive(1.5)
     p = car.steps
-    self.assertEqual([PRESS_FRAME], [o for _, _, ours in car.drive(0.5, gas=True) for o in ours])
-    car.step(PRESS_FRAME, swc_src=128 + CANBUS.vehicle, gas=True)  # its echo
-    car.drive(1.0, cruise=OVERRIDE, gas=True)
+    # KOVA kova_teslaliftfix_1214: none while the accelerator is held, the press at its release / 밟는 동안 0, 뗄 때 누름
+    self.assertEqual([], [o for _, _, ours in car.drive(0.5, gas=True) for o in ours])
+    self.assertEqual([PRESS_FRAME], [o for _, _, ours in car.drive(0.5) for o in ours])
+    car.step(PRESS_FRAME, swc_src=128 + CANBUS.vehicle)  # its echo
     car.drive(1.0, cruise=ENABLED)
+    car.drive(1.0, cruise=OVERRIDE, gas=True)
     self.assertEqual({ACC_ON}, {s for _, s in car.states_from(p)})
 
 
@@ -247,15 +269,17 @@ class TestAroundIt(unittest.TestCase):
 
   def test_off_by_the_press_is_the_wheel_cancel_and_the_lock(self):
     # ⑬: press -> 13 -> TACC off: kovaWheelCancel in that update (B: always-on steering off, automatic cruise locked until Park)
+    # KOVA kova_teslaliftfix_1214: press -> release -> 13 -> TACC off 0.05 s after the release; the lock at the releases (tap)
     car = long_car(alt_exp=AUTO)
-    car.press(cruise=ENABLED)
-    rows = car.drive(0.04, cruise=ENABLED) + car.drive(0.5)
-    self.assertEqual([4], [i for i, (cs, _, _) in enumerate(rows) if cs.kovaWheelCancel])
+    p = car.press(cruise=ENABLED)
+    n = release_step(car, p) - car.steps + 5
+    rows = car.drive(n / 100, cruise=ENABLED) + car.drive(0.5)
+    self.assertEqual([n], [i for i, (cs, _, _) in enumerate(rows) if cs.kovaWheelCancel])
     car.drive(1.5)
-    self.assertEqual([], [o for _, _, ours in car.drive(0.5, gas=True) for o in ours])  # locked
+    self.assertEqual([], [o for _, _, ours in car.drive(0.5, gas=True) + car.drive(0.5) for o in ours])  # locked
     car.drive(0.5, gear=P, kph=0.0)
     car.drive(1.0)
-    self.assertEqual([PRESS_FRAME], [o for _, _, ours in car.drive(0.5, gas=True) for o in ours])  # Park unlocked
+    self.assertEqual([PRESS_FRAME], [o for _, _, ours in car.drive(0.5, gas=True) + car.drive(0.5) for o in ours])  # Park unlocked
 
   def test_autosteer_setting_and_controlsd_cancel_unchanged(self):
     # ⑪: the car's Autosteer setting on with TACC engaged and the controlsd cancel stay 13, with or without a press
@@ -309,7 +333,8 @@ class TestCarControllerAndPanda(unittest.TestCase):
     car.press(cruise=ENABLED)
     car.drive(0.04, cruise=ENABLED)
     car.drive(1.0)
-    self.assertGreaterEqual(sum(s == ACC_CANCEL for _, s in car.states_from(p)), 16)
+    # KOVA kova_teslaliftfix_1214: the first window 9 frames (0.35 s from its release); the second press's TACC is off before its release: none
+    self.assertGreaterEqual(sum(s == ACC_CANCEL for _, s in car.states_from(p)), 9)
     self.assertGreater(car.tx, 200)
     self.assertEqual(0, car.tx_blocked)
 
