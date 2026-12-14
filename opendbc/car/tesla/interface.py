@@ -28,6 +28,19 @@ class CarInterface(CarInterfaceBase):
   CarController = CarController
   RadarInterface = RadarInterface
 
+  # KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 21:58:21 '1. A 2. A 3. A', 22:02:10, plan 22:05:50): the automatic cruise compares the real 0x3C2 page 1
+  # idle frame byte for byte (the DBC leaves bits of it undefined), so it reads the raw frames of this update first; without the
+  # setting (no auto_cruise) nothing changes. KOVA: 자동 크루즈는 진짜 쉼 장을 바이트까지 견줌 → 이번 갱신 원 장을 먼저 봄, 설정 끔이면 바뀜 0
+  def update(self, can_packets):
+    # KOVA kova_teslaacfix_1212 (janpoo 12/12 16:00:41 'A' 1581204129076875398 = 1581202545001365606 A, 1581206561693372478):
+    # the controller is made at the first use (card sets the flag after the controller exists): from the first update, before observe
+    # KOVA kova_teslaacfix_1212: 처음 쓸 때 만듦(card 는 컨트롤러를 만든 뒤 비트) — 첫 갱신부터, observe 앞에서
+    make = getattr(self.CC, "auto_cruise_controller", None)
+    auto_cruise = make() if make is not None else None
+    if auto_cruise is not None:
+      auto_cruise.observe(can_packets)
+    return super().update(can_packets)
+
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
     ret.brand = "tesla"
@@ -76,6 +89,10 @@ class CarInterface(CarInterfaceBase):
         if alpha_long:
           ret.openpilotLongitudinalControl = True
           ret.safetyConfigs[0].safetyParam |= TeslaSafetyFlags.LONG_CONTROL.value
+        # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): a driver steering override
+        # pauses steering instead of disengaging, always on this path (no setting): panda param + 8 (carstate, carcontroller, tesla.h)
+        # KOVA kova_teslasoftovimpl_1211: 핸들 세게 잡으면 해제 대신 조향만 쉼 — 설정 없이 이 길에 늘 켬, 판다 + 8
+        ret.safetyConfigs[0].safetyParam |= TeslaSafetyFlags.GEN2_STEER_PAUSE.value
       return ret
 
     ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.tesla)]

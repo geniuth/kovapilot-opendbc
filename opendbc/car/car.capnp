@@ -227,6 +227,9 @@ struct CarState {
   rightBlindspot @34 :Bool; # Is there something blocking the right lane change
   blindspotFresh @62 :Bool; # KOVA: the blindspot frame arrived recently (false: no BSM or its frame stopped, values are stale)
   pcmCruiseGap @63 :UInt8; # KOVA: the car's own cruise gap level from the stock SCC frame (1 = closest), 0 = unknown or stock SCC off
+  # KOVA kova_teslagapimpl_1211 (janpoo 12/11 21:56:37 'A'): a Tesla with vehicle CAN (Gen2, bus 1) reports its steering wheel
+  # follow distance setting here (0x3F8), steps 1-7 (1 = closest), 0 before the first frame
+  # KOVA kova_teslagapimpl_1211: 테슬라(Gen2·버스 1)는 핸들 버튼 차간 거리 단(0x3F8) 1~7, 첫 장 전 0
   sideCells @64 :SideCells; # KOVA: the stock camera's surrounding-vehicle cells (CAN-FD CCNC_0x162), read only, see SideCells
   # KOVA: TX frames panda rejected that were copies of stock frames (Hyundai CAN-FD angle steering: towards the car LFA 0x12A,
   # CCNC_0x161, navigation 0x4A3; towards the camera the MDPS mirror 0xEA, CRUISE_BUTTONS 0x1CF, navigation 0x4A3; with
@@ -257,6 +260,20 @@ struct CarState {
     connected @2;
     staleConnected @3; # attachment was observed and disconnection has not been confirmed
   }
+
+  # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 18:44:20 '3.A', '자동 차선 변경과 동작 충돌이 되지 않게'): openpilot steering
+  # pauses for the driver - the Tesla Model Y HW4.5 (Gen2 layout, panda TeslaSafetyFlags.GEN2_STEER_PAUSE) from a hard steering
+  # override (hands-on level 3, above 5 Nm) until hands-on < 3, EAC_AVAILABLE and |torque| < 0.5 Nm held 1.0 s (opendbc
+  # car/tesla/carstate.py update_gen2_steer_pause), whether openpilot steers or not. selfdrived shows the alert after 3 s of it
+  # while openpilot steers and modeld's lane change reads it (kovapilot AutoLaneChange). False on every other car.
+  # KOVA kova_teslasoftovimpl_1211: 핸들 쉼(테슬라 HW4.5) — 화면 글(3초 넘음)·차선 변경이 읽음, 다른 차는 늘 거짓.
+  kovaSteerPause @72 :Bool;
+  # KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 22:02:10 '크루즈와 조향이 모두 켜져있는 상태에서 핸들 버튼을 눌렀다면 같이
+  # 해제'): the driver ended the stock cruise with the right scroll wheel in this update - the Tesla Model Y HW4.5 (Gen2 with vehicle CAN):
+  # a real press while TACC was engaged and TACC off within 0.6 s of it (opendbc car/tesla/carstate.py update_gen2_wheel). Always-on
+  # lateral ends with it (kovapilot AlwaysLateralRuntime) and the automatic cruise waits for Park. False on every other car.
+  # KOVA kova_teslaautocruiseimpl_1211: 휠로 TACC 끔(테슬라 HW4.5) — 항시 조향도 같이 끔·자동 크루즈 P 까지 잠금, 다른 차는 늘 거짓.
+  kovaWheelCancel @73 :Bool;
 
   fuelGauge @41 :Float32; # battery or fuel tank level from [0.0, 1.0]
   charging @43 :Bool;
@@ -435,6 +452,13 @@ struct CarControl {
   # panda flag CANFD_ADRV_BLINK_HOLD the car controller holds it by the camera ADRV_0x1ea byte 3 bits 5-6 instead of SPAS.
   # KOVA kova_adrvhold2_1209: 그 깜빡이가 운전자 것(원터치 유지·그 차선 변경) — 판다 비트가 있으면 SPAS 대신 0x1EA 유지 비트로.
   kovaTurnSignalHold @24: Bool;
+  # KOVA kova_teslasoftovimpl_1211 4차 (janpoo 12/11 20:09:26 'A', 글 1580904340313481348): openpilot does not take the wheel back after
+  # the driver ended a lane change against it during the Tesla steering pause, until the model ends that lane change
+  # (modelV2.meta.kovaSteerHold, with latActive; kovapilot AutoLaneChange). On the Tesla Gen2 layout with GEN2_STEER_PAUSE the car
+  # controller steers as in the pause (DAS_steeringControl NONE, the slow take back after it) and carState.kovaSteerPause stays
+  # true; every other car ignores it.
+  # KOVA kova_teslasoftovimpl_1211 4차: 붙듦 — ② 로 차선 변경을 끝낸 뒤 모델이 끝낼 때까지 다시 안 잡음, 테슬라 Gen2 쉼 비트 차만 봄.
+  kovaSteerHold @25: Bool;
 
   orientationNED @13 :List(Float32);
   angularVelocity @14 :List(Float32);
