@@ -77,6 +77,7 @@ class CarInterface(CarInterfaceBase):
         ret.flags |= VolkswagenFlags.ALT_GEAR.value
       if all(msg in fingerprint[2] for msg in (0x1A4, 0x1F0)):  # KOVA VW MEB: EA_01, EA_02
         ret.flags |= VolkswagenFlags.STOCK_EA_PRESENT.value
+        safety_configs[0].safetyParam |= VolkswagenSafetyFlags.MEB_STOCK_EA.value  # KOVA VW MEB: EA_02 TX only then
 
       # only allow gateway harness to escalate Emergency Assist
       ret.dashcamOnly = ret.networkLocation == NetworkLocation.fwdCamera and not docs

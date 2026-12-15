@@ -221,6 +221,7 @@ class WMI(StrEnum):
 class VolkswagenSafetyFlags(IntFlag):
   LONG_CONTROL = 1
   MEB_ALT_CRC = 2
+  MEB_STOCK_EA = 4  # KOVA VW MEB (carrot): STOCK_EA_PRESENT, panda allows the EA_02 relay
 
 
 class VolkswagenFlags(IntFlag):

@@ -56,3 +56,45 @@ def test_road_limit_banner_on_change_then_badge():
   for _ in range(LEAD_DEBOUNCE):
     ev.update(hud(event=mebutils.NAVI_EVENT_ROAD_LIMIT, speed=50, lead_limiting=True), ACTIVE, False)
   assert ev.update(hud(event=mebutils.NAVI_EVENT_ROAD_LIMIT, speed=50, lead_limiting=True), ACTIVE, False)[3] == 0
+
+
+class _Packer:
+  def make_can_msg(self, name, bus, values):
+    return name, bus, values
+
+
+def ea_frame(status, texte=5, hide_error=True):
+  from opendbc.car.volkswagen.mebcan import create_blinker_control
+  stock = {"COUNTER": 3, "EA_Texte": texte, "EA_Blinken": 0, "EA_Unknown": 0}
+  return create_blinker_control(_Packer(), 0, stock, {"EA_Funktionsstatus": status}, False, False, hide_error)[2]
+
+
+def test_ea_fault_text_always_shown():
+  # 7 reversible / 8 irreversible fault: the driver sees it even while openpilot steers
+  for status in (7, 8):
+    assert ea_frame(status)["EA_Texte"] == 5
+  # 3-6 an active intervention keeps its text too
+  for status in (3, 4, 5, 6):
+    assert ea_frame(status)["EA_Texte"] == 5
+
+
+def test_ea_init_off_text_hidden_only_while_steering():
+  for status in (0, 1):
+    assert ea_frame(status)["EA_Texte"] == 0
+    assert ea_frame(status, hide_error=False)["EA_Texte"] == 5
+
+
+def test_ea_safety_flag_follows_stock_ea():
+  from opendbc.car.structs import CarParams
+  from opendbc.car.volkswagen.interface import CarInterface
+  from opendbc.car.volkswagen.values import CAR, VolkswagenFlags, VolkswagenSafetyFlags
+
+  def params(bus2):
+    fingerprint = {0: {}, 1: {}, 2: dict.fromkeys(bus2, 8)}
+    cp = CarInterface.get_params(CAR.VOLKSWAGEN_ID4_MK1, fingerprint, [], False, False, False)
+    meb = [c for c in cp.safetyConfigs if c.safetyModel == CarParams.SafetyModel.volkswagenMeb][0]
+    return bool(cp.flags & VolkswagenFlags.STOCK_EA_PRESENT), bool(meb.safetyParam & VolkswagenSafetyFlags.MEB_STOCK_EA)
+
+  assert params((0x1A4, 0x1F0)) == (True, True)
+  assert params((0x1F0,)) == (False, False)  # EA_02 without EA_01: not relayed, panda keeps forwarding it
+  assert params(()) == (False, False)
