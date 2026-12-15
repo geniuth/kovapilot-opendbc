@@ -23,7 +23,7 @@ ACC_OVERRIDE = 4
 MSG_ACC_18     = 0x14D
 MSG_KLR_01     = 0x25D
 MSG_TA_01      = 0x26B
-MSG_EA_02      = 0x1F0
+MSG_EA_02      = 0x1F0  # KOVA VW MEB
 MSG_ACC_19     = 0x300
 MSG_HCA_03     = 0x303
 MSG_LDW_02     = 0x397
@@ -262,9 +262,9 @@ class TestVolkswagenMebSafety(TestVolkswagenMebSafetyBase):
   SAFETY_MODEL = CarParams.SafetyModel.volkswagenMeb
 
   TX_MSGS = [[MSG_HCA_03, 0], [MSG_LDW_02, 0], [MSG_ACC_19, 0], [MSG_ACC_18, 0],
-             [MSG_TA_01, 0], [MSG_KLR_01, 0], [MSG_KLR_01, 2], [MSG_EA_02, 0]]
+             [MSG_TA_01, 0], [MSG_KLR_01, 0], [MSG_KLR_01, 2], [MSG_EA_02, 0]]  # KOVA VW MEB
   FWD_BLACKLISTED_ADDRS = {0: [MSG_KLR_01],
-                           2: [MSG_HCA_03, MSG_LDW_02, MSG_ACC_19, MSG_ACC_18, MSG_TA_01, MSG_EA_02]}
+                           2: [MSG_HCA_03, MSG_LDW_02, MSG_ACC_19, MSG_ACC_18, MSG_TA_01, MSG_EA_02]}  # KOVA VW MEB
   RELAY_MALFUNCTION_ADDRS = {0: (MSG_HCA_03, MSG_LDW_02, MSG_ACC_19, MSG_ACC_18, MSG_TA_01, MSG_EA_02),
                              2: (MSG_KLR_01,)}
 
