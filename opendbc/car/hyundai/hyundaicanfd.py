@@ -1,7 +1,14 @@
 import numpy as np
 from opendbc.car import CanBusBase
+from opendbc.car.can_definitions import CanData  # KOVA kova_lfagreen3_1208: create_touch_copy (bytes, no DBC fields)
 from opendbc.car.crc import CRC16_XMODEM
 from opendbc.car.hyundai.values import HyundaiFlags
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
+from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.kova_flags import kova_flags
+
+# MDPS_ADAS_AciFltSig_Lv2 (DBC VAL_ 234): 2 "Fault Except MDPS", the external-only fault
+MDPS_LV2_EXTERNAL_FAULT = 2
 
 
 class CanBus(CanBusBase):
@@ -57,6 +64,551 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque)
     ret.append(packer.make_can_msg("LFA", CAN.ECAN, values))
 
   return ret
+
+
+def create_angle_steering(packer, CAN, frame, lat_active, apply_angle, torque_reduction_gain, lfa_alt):
+  values = dict(lfa_alt)
+  values.update({
+    "COUNTER": frame % 0x100,
+    "ADAS_ActvACISta": 0,
+    "ADAS_ActvACILvl2Sta": 2 if lat_active else 1,
+    "ADAS_StrAnglReqVal": apply_angle,
+    "ADAS_ACIAnglTqRedcGainVal": torque_reduction_gain if lat_active else 0.0,
+  })
+  # Preserve the stock camera's FCA emergency-steering payload verbatim.
+  # Angle authority fields above and the checksum/counter are the only edits.
+  return packer.make_can_msg("LFA_ALT", CAN.ECAN, values)
+
+
+def create_angle_camera_mdps(packer, CAN, mdps, lfa_alt, hide_external_fault=False, stock_lfa_green=False, frame=0):
+  values = {key: value for key, value in mdps.items() if key != "COUNTER"}
+  # KOVA kova_lfagreen3_1208 (janpoo 12/08 13:21, 13:33, 14:27 decision 2 A): with stock_lfa_green (ALTERNATIVE_EXPERIENCE
+  # STOCK_LFA_GREEN) the LKA torque fields stay the car's, also while openpilot rests (carrot 2c380c9be hyundaicanfd.py 165-178).
+  # KOVA kova_lfagreen3_1208: 비트 켬이면 LKA 토크 칸은 차 값 그대로(콤마가 쉴 때도, carrot 꼴).
+  if not stock_lfa_green:
+    values.update({
+      "MDPS_LkaToiActvSta": 0,
+      "MDPS_LkaToiUnblSta": 1,
+    })
+
+  # The isolated camera compares this reply with its own LFA request.
+  requested_state = lfa_alt.get("ADAS_ActvACILvl2Sta")
+  if requested_state in (1, 2) and values.get("MDPS_ADASAciActvSta_Lv2") in (1, 2):
+    values["MDPS_ADASAciActvSta_Lv2"] = requested_state
+  # KOVA kova_mdpsrel_1130: a short MDPS external-only fault (2) that began while openpilot steered goes to the camera
+  # as no fault, so it does not show the ADAS check message (carcontroller.HyundaiAngleRelease.hide_fault, panda
+  # HYUNDAI_CANFD_EXT_FAULT_HIDE_US). Every other fault value goes unchanged.
+  fault = values.get("MDPS_ADAS_AciFltSig_Lv2")
+  if stock_lfa_green:
+    # KOVA kova_lfagreen3_1208 (decision 3 A): the stock fault as it is, the short external-only fault as 0 (no fault), and
+    # the driver torque + 220 in the carrot window (stock_lfa_green_window) while it stays in the valid range (panda
+    # hyundai_canfd_camera_mdps_torque_ok). KOVA kova_lfagreen3_1208: 고장은 차 값, 짧은 밖 고장은 0, 창에서 토크 +220.
+    if hide_external_fault and fault == MDPS_LV2_EXTERNAL_FAULT:
+      values["MDPS_ADAS_AciFltSig_Lv2"] = 0
+    torque = values.get("MDPS_StrTqSnsrVal")
+    if stock_lfa_green_window(frame) and torque is not None and torque + STOCK_LFA_GREEN_TORQUE <= STOCK_LFA_GREEN_TORQUE_MAX:
+      values["MDPS_StrTqSnsrVal"] = torque + STOCK_LFA_GREEN_TORQUE
+  elif fault == 0 or (hide_external_fault and fault == MDPS_LV2_EXTERNAL_FAULT):
+    # The isolated camera must not start its own LFA while openpilot owns the
+    # LFA_ALT path. Preserve every real MDPS/external fault unchanged.
+    values["MDPS_ADAS_AciFltSig_Lv2"] = 4
+
+  return packer.make_can_msg("MDPS", CAN.CAM, values)
+
+
+# KOVA kova_lfagreen3_1208 (janpoo 12/08 13:10 'send the value we steer like the MDPS does, stock LFA green', 13:21 'no stock
+# disengage chime or system warning', 13:22 'the carrot way', 13:33 'we keep sending it', 13:37 'send it while openpilot steers',
+# 14:27 '해', decisions 1-3 A): ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN, the carrot form (carrot 2c380c9be hyundaicanfd.py
+# 156-191). The camera MDPS mirror keeps the stock fault and LKA torque fields, so the camera keeps its LFA green (it believes
+# it steers; panda still never passes the camera's own 0xCB), and every 10 s for 0.4 s (frame % 1000 < 40, 100 Hz frames)
+# the camera sees the driver torque + 220 (MDPS_StrTqSnsrVal, the same field and unit as carrot STEERING_COL_TORQUE) and a
+# hands-on frame 0x2AF (TOUCH_DETECT 3, TOUCH1 50, TOUCH2 50), always, so its hands-off warning does not come (also while
+# openpilot rests: the driver is not warned by the camera then). The cluster LFA icons are green only while openpilot steers
+# (create_ccnc_hands_on_cleared, create_lfahda_cluster_copy). Off: every frame as before.
+# KOVA kova_lfagreen3_1208: 순정 LFA 초록(carrot 꼴). 카메라로 가는 MDPS 사본은 차 고장·LKA 토크 칸 그대로, 10초마다 0.4초
+# 토크 +220·손 닿음 0x2AF(늘, 콤마가 쉴 때도 — 순정 손 놓음 경고 안 뛸). 계기판 LFA 는 콤마 조향 때만 초록. 꺼짐 = 지금 그대로.
+STOCK_LFA_GREEN_TORQUE = 220
+# MDPS_StrTqSnsrVal (80|13, offset -4095): the valid raw range ends at 0x1FFD (DBC VAL_ 234), so + 220 only while it stays below
+STOCK_LFA_GREEN_TORQUE_MAX = 0x1FFD - 4095
+TOUCH_2AF_ADDR = 0x2AF  # HOD_FD_01_100ms (carrot DBC STEER_TOUCH_2AF), 8 bytes, 10 Hz on the car bus
+
+
+def stock_lfa_green_supported(CP) -> bool:
+  """The cars that send the camera MDPS mirror: Hyundai/Kia CAN FD angle steering (like stock_hands_off_clear_supported).
+  KOVA kova_lfagreen3_1208: 카메라 쪽 MDPS 사본을 보내는 차(현대·기아 CAN FD 각도 조향)."""
+  flags = CP.flags
+  return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING and
+              not flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
+
+
+def stock_lfa_green_window(frame):
+  """The carrot window: 0.4 s every 10 s of 100 Hz controller frames."""
+  return frame % 1000 < 40
+
+
+def touch_crc8(data):
+  """carrot hyundai_crc8 (hyundaicanfd.py 81-93): poly 0x2F, init 0xFF, out xor 0xFF."""
+  crc = 0xFF
+  for byte in data:
+    crc ^= byte
+    for _ in range(8):
+      crc = ((crc << 1) ^ 0x2F) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+  return crc ^ 0xFF
+
+
+def create_touch_copy(CAN, dat, frame):
+  """The car's 0x2AF bytes towards the camera; in the carrot window TOUCH_DETECT (byte 2) 3, TOUCH1 (byte 4) 50, TOUCH2
+  (byte 5) 50 and CHECKSUM_ (byte 0) = crc8 of bytes 1-7. The kova DBC has no such fields, so it is made from the bytes."""
+  out = bytearray(dat)
+  if stock_lfa_green_window(frame):
+    out[2] = 3
+    out[4] = 50
+    out[5] = 50
+    out[0] = touch_crc8(out[1:8])
+  return CanData(TOUCH_2AF_ADDR, bytes(out), CAN.CAM)
+
+
+# KOVA kova_handsoffpop_1213 (janpoo 12/13 23:46:07 'ㄱ만 적용해도 될것같은데?', 12/14 00:02:27 '좋아', 00:40:51 '추천대로하자' = decision 3 B):
+# the camera hands-off popup HDA_InfoPUDis (32|3, our DBC NEW_SIGNAL_1; carrot DBC names 5 'Hands-off pop up', 6 '... w/ sound') goes
+# as 0 while openpilot steers (clear_hands_off = CC.latActive, the CCNC_0x161 ALERTS_2 condition), and the additional chime
+# HDA_LFA_WrnSnd (49|2; our DBC has its bit 49 as NEW_SIGNAL_3, bit 50 has no field) always as 0, with or without the popup. panda
+# does the same in the camera frames it forwards (hyundai_canfd_lfahda_hands_off_popup).
+# KOVA kova_handsoffpop_1213: 코바 조향 중 팝업 5·6 → 0, 추가 경고음은 늘 0(정할 것 3 B).
+LFAHDA_HANDS_OFF_POPUPS = (5, 6)
+
+
+def create_lfahda_cluster_copy(packer, CAN, lfahda, lateral_active, clear_hands_off=False):
+  """The camera LFAHDA_CLUSTER (0x1E0) towards the cluster with only LFA_ICON (47|2, carrot DBC HDA_LFA_SymSta) drawn: green
+  while openpilot steers, else the camera's value with green (2) shown gray (1). panda keeps the copy and puts only this field
+  into the camera frames it forwards (hyundai_canfd_lfahda_fwd_replace). KOVA kova_handsoffpop_1213: with clear_hands_off the
+  hands-off popup (LFAHDA_HANDS_OFF_POPUPS) as 0, and the chime always as 0 (decision 3 B)."""
+  values = dict(lfahda)
+  if lateral_active:
+    values["LFA_ICON"] = CCNC_LFA_ICON_ACTIVE
+  elif values.get("LFA_ICON") == CCNC_LFA_ICON_ACTIVE:
+    values["LFA_ICON"] = CCNC_LFA_ICON_READY
+  if clear_hands_off:  # KOVA kova_handsoffpop_1213
+    if values.get("NEW_SIGNAL_1") in LFAHDA_HANDS_OFF_POPUPS:
+      values["NEW_SIGNAL_1"] = 0
+    values["NEW_SIGNAL_3"] = 0
+  return packer.make_can_msg("LFAHDA_CLUSTER", CAN.ECAN, values)
+
+
+# KOVA kova_ldwvib_1209 (janpoo 12/09 07:29·08:08 '1. A 2. 30 3. A'): lane departure haptic
+# (ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC). The stock camera cluster frame CCNC_0x162 (camera bus, 20 Hz) with VIBRATE
+# (DBC 52|3, byte 6 bits 4-6) at 1 shakes the wheel (carrot 40d6e529a hyundaicanfd.py 1574-1575, the same bit). Only on CAN FD angle
+# steering cars whose camera sends CCNC_0x162 (flag CANFD_SIDE_CELLS, carstate reads it already): while kovapilot warns a lane
+# departure, one copy of each new camera frame towards the car from its raw bytes (carcontroller.py vibrate_copies), and panda
+# keeps it and only sets that bit in the camera frames it forwards (hyundai_canfd_ldw_fwd_replace).
+# KOVA kova_ldwvib_1209: 차선 이탈 진동 — 0x162 진동 칸 1 이면 핸들이 떪(carrot 같은 비트). 각도 조향 + 카메라 0x162 차만, 경고 때
+# 카메라 새 장마다 원 바이트 사본 하나(진동 1·체크섬 다시), 판다는 들고 있다가 넘기는 장에 그 비트만.
+CCNC_162_ADDR = 0x162
+CCNC_162_LEN = 32
+CCNC_162_VIBRATE_BIT = 0x10  # byte 6 bit 4 = VIBRATE 1
+
+
+def lane_departure_haptic_supported(CP) -> bool:
+  """Hyundai/Kia CAN FD angle steering with the stock camera's CCNC_0x162 seen (flag CANFD_SIDE_CELLS).
+  KOVA kova_ldwvib_1209: 현대·기아 CAN FD 각도 조향 + 카메라 0x162 를 받는 차."""
+  flags = CP.flags
+  return bool(CP.brand == "hyundai" and flags & HyundaiFlags.CANFD and kova_flags(CP) & HyundaiKovaFlags.CANFD_ANGLE_STEERING and
+              kova_flags(CP) & HyundaiKovaFlags.CANFD_SIDE_CELLS)
+
+
+def ccnc_162_vibrate(dat) -> int:
+  """CCNC_0x162 VIBRATE (52|3)."""
+  return (dat[6] >> 4) & 0x7
+
+
+def create_ccnc_vibrate_copy(CAN, dat):
+  """The camera CCNC_0x162 bytes with VIBRATE 1 (byte 6 bit 4) and the checksum redone, the camera counter and every other byte
+  kept, towards the car (panda keeps it, it never goes out itself)."""
+  out = bytearray(dat)
+  out[6] |= CCNC_162_VIBRATE_BIT
+  chksum = hkg_can_fd_checksum(CCNC_162_ADDR, None, out)
+  out[0] = chksum & 0xFF
+  out[1] = (chksum >> 8) & 0xFF
+  return CanData(CCNC_162_ADDR, bytes(out), CAN.ECAN)
+
+
+# CCNC_0x161 ALERTS_2 values that ask the driver to hold the wheel (DBC VAL_ 353 ALERTS_2):
+# 1 KEEP_HANDS_ON_STEERING_WHEEL, 2 KEEP_HANDS_ON_STEERING_WHEEL_RED. The stock camera keeps running its own
+# hands-off timer while openpilot steers (IONIQ 9, 2026-11-27: 6 warnings in 46 min, red one with SOUNDS_2=3).
+CCNC_HANDS_ON_ALERTS = (1, 2)
+# KOVA kova_hands26_1214 (janpoo 12/14 09:23:06 'A'): CCNC_0x161 ALERTS_3 26 KEEP_HANDS_ON_STEERING_WHEEL (DBC VAL_ 353 ALERTS_3),
+# shown by the stock camera with the double chime at a lane change start while openpilot steered (rlog 00000819 seg66 08:30:40).
+# KOVA kova_hands26_1214: 카메라 ALERTS_3 26 '핸들을 잡으세요'(코바 조향 중 차선 변경 시작 때 두 번 울림과 함께 나옴).
+CCNC_KEEP_HANDS_ON_ALERT = 26
+# KOVA kova_stocklfachime_1209 (janpoo 12/09 00:39·01:26 'A'): CCNC_0x161 SOUNDS_4 2 DOUBLE CHIME (DBC VAL_ 353 SOUNDS_4). With
+# the stock LFA green flag (ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN) the stock camera believes it steers itself and sometimes
+# chimes twice with no text on the cluster (IONIQ 9 rlogs 2026-12-08: all 8 double chimes of 14 segments with the flag on;
+# 2026-12-07 with the flag off: none in 16 segments; kova_chime2_1209). Why the camera chimes is not known, so only that chime
+# goes, while openpilot steers and no text is shown (create_ccnc_hands_on_cleared; panda hyundai_canfd_ccnc_fwd_replace).
+# KOVA kova_stocklfachime_1209: 순정 LFA 초록 때 카메라가 자기가 조향한다고 믿고 글 없이 내는 '두 번 울림'(12/08 rlog 14조각 8번
+# 모두 초록 켬 때·12/07 초록 꺼짐 16조각 0번, 까닭 미확인) — 콤마 조향 중·계기판에 글이 없을 때 그 소리만 0.
+CCNC_DOUBLE_CHIME = 2
+# KOVA kova_stocklfachime_1209: the CCNC_0x161 text fields (DBC 128|6, 134|5, 139|5, 144|8, 152|5); all 0 = no text on the cluster
+# KOVA kova_stocklfachime_1209: 계기판 글 칸 다섯(모두 0 = 계기판에 글 없음).
+CCNC_ALERT_FIELDS = ("ALERTS_1", "ALERTS_2", "ALERTS_3", "ALERTS_4", "ALERTS_5")
+# CCNC_0x161 ALERTS_1 0 HIDDEN: no forward collision or emergency steering warning (DBC VAL_ 353 ALERTS_1)
+CCNC_NO_COLLISION_ALERT = 0
+# KOVA kova_lfapress2_1202 (janpoo 12/02 08:01 "ok를 누르면 차로 변경 기능이 켜진다는 알림은 나오지 않게 제거했으면해"): CCNC_0x161
+# ALERTS_2 6 PRESS_OK_BUTTON_TO_ENABLE_LANE_CHANGE_ASSIST (DBC VAL_ 353 ALERTS_2), a text without a chime (SOUNDS_2 stays 0) the
+# stock camera shows for up to 10 s each time its HDA comes on (rlog 000007cb 2026-12-02: 12 times, 11 of them 0.05 s after the
+# camera LFAHDA_CLUSTER HDA_ICON went on; 000007ca: 2 of 2). Only this text is removed, only while openpilot steers (panda takes
+# the ALERTS_2 bits of the copy only with lateral control, hyundai_canfd_ccnc_host_bits); the lane change assist itself and
+# every other text and sound stay stock. Switch: CLEAR_LANE_CHANGE_OK_PROMPT.
+CCNC_LANE_CHANGE_OK_PROMPT = 6
+CLEAR_LANE_CHANGE_OK_PROMPT = True
+# KOVA kova_advmsg_1203 (janpoo 12/03 10:31 "크루즈 , 차선 변경 등의 종방향 제어 안내는 모두 종방향 제어가 켜져있을 때는 제거하면되",
+# "경고들말이야", 10:52 plan A): with openpilot longitudinal (CP.openpilotLongitudinalControl) the stock camera's own cruise, lane
+# change assist and HDA/LFA off texts are dropped from the cluster copy of CCNC_0x161, with or without openpilot steering
+# (create_ccnc_hands_on_cleared clear_adas_texts). panda writes the same values as 0 in every camera CCNC_0x161 it forwards
+# (safety/modes/hyundai_canfd.h hyundai_canfd_ccnc_text_listed, test_hyundai_canfd.py test_ccnc_texts_every_value checks
+# both lists are equal), so the copy without control authority stays display only. Values (DBC VAL_ 353):
+#   ALERTS_2: 3 LANE_FOLLOWING_ASSIST_DEACTIVATED, 4 HIGHWAY_DRIVING_ASSIST_DEACTIVATED, 6 PRESS_OK_BUTTON_TO_ENABLE_LANE_CHANGE_ASSIST
+#   ALERTS_3: 1/3 AUTOMATICALLY_ADJUSTING_TO_THE_POSTED_SPEED_LIMIT, 2/4 SET_SPEED_CHANGED, 7-10 DISTANCE_1-4, 19 CONDITIONS_NOT_MET,
+#             20 LANES_NOT_DETECTED, 21 CURVE_TOO_SHARP, 22 LANE_TOO_NARROW, 23 ROAD_TYPE_NOT_SUPPORTED,
+#             24 UNAVAILABLE_WITH_HAZARD_LIGHTS_ON, 25 VEHICLE_SPEED_IS_TOO_LOW, 27 LANE_TYPE_NOT_SUPPORTED,
+#             28 LANE_ASSIST_CANCELED_STEERING_INPUT_DETECTED
+#   ALERTS_4: 1 TAKE_FOOT_OFF_THE_ACCELERATOR_PEDAL, 2 TAKE_FOOT_OFF_THE_BRAKE_PEDAL, 16 SET_SPEED_CHANGED,
+#             KOVA kova_advmsg2_1203 (janpoo 12/03 12:37 "2. A", the stock cruise's speed reduced or limited texts, not seen in
+#             these rlogs): 19 VEHICLE_SPEED_REDUCED_FOR_SAFETY_MERGING_LANES_AHEAD,
+#             20 SPEED_REDUCED_FOR_SAFETY_CONSTRUCTION_ZONE_DETECTED, 21 VEHICLE_SPEED_LIMITED_SENSOR_DETECTION_RANGE_LIMITED,
+#             29 VEHICLE_SPEED_LIMITED_MERGING_LANES_AHEAD, 30 VEHICLE_SPEED_LIMITED_CONSTRUCTION_ZONE_DETECTED,
+#             31 VEHICLE_SPEED_TEMPORARILY_LIMITED_FOR_SAFETY
+#   ALERTS_5: 3 SMART_CRUISE_CONTROL_DEACTIVATED, 4 SMART_CRUISE_CONTROL_CONDITIONS_NOT_MET, 5 USE_SWITCH_OR_PEDAL_TO_ACCELERATE,
+#             KOVA kova_trailerwarnfix_1211 (janpoo 12/11 14:29 "1. A", "3. A"): 6 DRIVER_ASSISTNCE_SYSTEM_LIMITED_TRAILER_ATTACHED
+#             (IONIQ 9 rlog 00000808 segments 16 to 27 with a trailer: 8 times, no sound value; like carrot
+#             _suppress_trailer_mode_warning, here with openpilot longitudinal like the rest of this list)
+#             KOVA kova_trailerwarnfix_1211: 트레일러 연결 '주행보조 제한' 글(6)도 콤마 종방향일 때 지움.
+# Every other value (ALERTS_1 collision and emergency warnings, take control, hands on, faults; ALERTS_3 17 and 18 and ALERTS_5
+# 2, 11 and 12 by decision, janpoo 12/03 12:37 "3. A") and the sounds stay stock.
+# rlogs 000007cf, 000007cb and 000007c8: ALERTS_2 6 37 times, ALERTS_3 8/9/10 33 times, 19 4 times (about 0.1 s after the turn
+# signal came on), ALERTS_5 3 twice, none of them with a sound.
+CCNC_ADAS_TEXTS = {
+  "ALERTS_2": (3, 4, 6),
+  "ALERTS_3": (1, 2, 3, 4, 7, 8, 9, 10, 19, 20, 21, 22, 23, 24, 25, 27, 28),
+  "ALERTS_4": (1, 2, 16, 19, 20, 21, 29, 30, 31),
+  "ALERTS_5": (3, 4, 5, 6),  # KOVA kova_trailerwarnfix_1211: + 6 trailer attached
+}
+
+# CCNC_0x161 LFA_ICON (DBC VAL_ 353 LFA_ICON): 1 GRAY, 2 GREEN. The stock camera keeps the cluster LFA icon gray
+# while openpilot steers (IONIQ 9 rlog 0000079c, 2026-11-27: LFA_ICON 1 in 4604 of 4611 frames with latActive, never 2).
+CCNC_LFA_ICON_ACTIVE = 2
+CCNC_LFA_ICON_READY = 1
+# KOVA: steering turned off by the driver with the LFA button (hudControl.lateralOff): no LFA icon, like the stock camera
+# with its LFA off (janpoo 11/29 22:06; sunnypilot create_lfa_icon 0 with MADS off, 1 paused, 2 active)
+CCNC_LFA_ICON_HIDDEN = 0
+
+# KOVA kova_lanemode2_1202 (janpoo 12/02 10:47, decision 2 A): CCNC_0x161 LKA_ICON (bits 30-32, DBC VAL_ 353 LKA_ICON: 0 HIDDEN,
+# 1 ORANGE, 3 GRAY, 4 GREEN). While openpilot steers it shows the kovapilot lane centering (steering.lane_centering,
+# hudControl.laneCentering): green after the correction acted for more than 1 s, gray after it rested for more than 1 s and
+# always gray with the setting off. Without openpilot steering the camera's value stays. The stock camera drew it green in 26%
+# of the steering frames (rlog 000007cb, its own LKA above about 60 km/h with lane lines seen, kova_lanemode_1202), gray
+# otherwise; carrot draws 4 while steering, 3 while ready. panda takes these bits of the copy only with lateral control
+# (hyundai_canfd_ccnc_host_bits). Switch: DRAW_LKA_ICON.
+CCNC_LKA_ICON_GREEN = 4
+CCNC_LKA_ICON_GRAY = 3
+DRAW_LKA_ICON = True
+
+
+def ccnc_lka_icon(lane_centering):
+  """CCNC_0x161 LKA_ICON while openpilot steers, from hudControl.laneCentering."""
+  return CCNC_LKA_ICON_GREEN if lane_centering else CCNC_LKA_ICON_GRAY
+
+
+# KOVA kova_lcdisplay_1205 (janpoo 12/05 15:52 '1. B', 16:13): while openpilot steers the cluster shows the lane change.
+# CCNC_0x161 LCA_LEFT_ARROW / LCA_RIGHT_ARROW (57|3 and 60|3, byte 7 bits 1-3 and 4-6) show the arrow on the side of the
+# driver's turn signal (hudControl.left/rightLaneChangeArrow, both with the hazard lights) and LANE_LEFT / LANE_RIGHT
+# (120|3 and 123|3, byte 15 bits 0-2 and 3-5, DBC VAL_ 353: 0 HIDDEN, 1 GREEN) the target lane green while the lane change
+# has started (hudControl.left/rightLaneChangeTarget: laneChangeStarting, its direction only). kovapilot decides them once
+# (kovapilot/hud/lane_change_display.py, the same values go to KovaLink); here they are only drawn. A field that is false
+# keeps the camera's value, it is never written as 0: the IONIQ 9 stock camera sent 0 in all four while openpilot steered
+# (2 h 25 min of rlogs, 98 turn signal and 65 lane change scenes, kova_ccnchud2_1205). The arrow value 2 is the one carrot-wip
+# a3f3ba9f (hyundaicanfd.py 1516-1517) and sunnypilot send (the DBC lists 0 HIDDEN and 1 VISIBLE only); whether the IONIQ 9
+# cluster draws the arrow 2 and the green target lane is not checked in the car yet. panda takes these bits of the copy only
+# with lateral control (hyundai_canfd_ccnc_host_bits, not display bits). Switch: DRAW_LANE_CHANGE_DISPLAY.
+CCNC_LANE_CHANGE_ARROW = 2
+CCNC_LANE_CHANGE_TARGET = 1  # GREEN
+DRAW_LANE_CHANGE_DISPLAY = True
+
+
+def ccnc_lane_change_display(hud_control):
+  """((left arrow, right arrow), (left target lane, right target lane)) from the hudControl fields (kova_lcdisplay_1205),
+  True to draw it; create_ccnc_hands_on_cleared keeps the camera's value where it is False."""
+  return ((bool(getattr(hud_control, "leftLaneChangeArrow", False)), bool(getattr(hud_control, "rightLaneChangeArrow", False))),
+          (bool(getattr(hud_control, "leftLaneChangeTarget", False)), bool(getattr(hud_control, "rightLaneChangeTarget", False))))
+
+# Cluster cruise icons (CCNC_0x161 SETSPEED, SETSPEED_HUD, DISTANCE_CAR) as the stock camera draws them for its
+# own cruise state (CAN-FD angle steering car, rlog 0000079b/0000079c 2026-11-27): main off 0/0/0 with set speed 255,
+# main on and not engaged 1/1/1 (gray), engaged 3/2/2. The stock camera only follows its own MAIN button, so with
+# openpilot longitudinal the cluster showed no cruise or LFA icon at all, also while openpilot drove (0000079d/0000079e).
+# Engaged, the stock camera also draws the gap spacing (DISTANCE_SPACING 1 in every engaged frame, 0 when ready;
+# rlog 00000798/0000079c/0000079f 2026-11-27/28). The stock camera enters its own engaged state only after its own
+# buttons (MAIN), so after an engage without them (0000079f: automatic engage, pedal resume) the copy kept spacing 0
+# and the cluster showed no gap while it did after a MAIN press.
+CCNC_CRUISE_READY = {"SETSPEED": 1, "SETSPEED_HUD": 1, "DISTANCE_CAR": 1}
+CCNC_CRUISE_ENGAGED = {"SETSPEED": 3, "SETSPEED_HUD": 2, "DISTANCE_CAR": 2, "DISTANCE_SPACING": 1}
+# KOVA: the openpilot cruise MAIN off while the camera is kept in HDA (stock_hda_sync KEEP_CAMERA_HDA): no cruise icons
+CCNC_CRUISE_OFF = {"SETSPEED": 0, "SETSPEED_HUD": 0, "DISTANCE_CAR": 0}
+# KOVA: CCNC_0x161 HDA_ICON (DBC VAL_ 353 HDA_ICON: 0 HIDDEN, 1 GRAY, 2 GREEN) drawn from the openpilot cruise state while
+# the camera is kept in HDA (janpoo 11/29 22:17: the cluster HDA icon follows the MAIN: off, ready gray, engaged green)
+CCNC_HDA_ICON_OFF = 0
+CCNC_HDA_ICON_READY = 1
+CCNC_HDA_ICON_ACTIVE = 2
+
+# CCNC_0x161 DISTANCE_LEAD (DBC VAL_ 353 DISTANCE_LEAD): 1 GRAY, 2 WHITE. With its own cruise engaged the stock camera
+# shows the lead it follows white (2); when ready it shows a seen lead at most gray (1) (same rlogs).
+CCNC_DISTANCE_LEAD_FOLLOWED = 2
+
+# CCNC_0x161 NAV_ICON (DBC VAL_ 353 NAV_ICON): 0 HIDDEN, 1 GRAY, 2 GREEN, 4 WHITE. The stock camera shows it only on
+# roads the car navigation reports as controlled access (HDA_INFO 0x4A3 LinkClass 1 or 2): gray with its own cruise
+# ready, green (white with HDA white) when engaged, hidden elsewhere and with its cruise off (IONIQ 9 rlogs
+# 00000798~0000079e 2026-11-27, 108 segments: ready 27492 of 27493 frames gray on LinkClass 1/2, 16167 hidden on
+# other roads; engaged 30953 of 31002 green or white on LinkClass 1/2, 21812 hidden elsewhere). With openpilot
+# longitudinal the copy shows it green while openpilot longitudinal is engaged and navigation info is received
+# (car navigation or a navigation app, hudControl.navigationActive), gray otherwise, like the cruise icons.
+CCNC_NAV_ICON_ACTIVE = 2
+CCNC_NAV_ICON_READY = 1
+
+# CCNC_0x161 LANELINE_LEFT / LANELINE_RIGHT (DBC VAL_ 353: 0 GRAY, 1 HIDDEN, 2 WHITE, 4 ORANGE, 6 GREEN) and
+# LCA_LEFT_ICON / LCA_RIGHT_ICON (0 HIDDEN, 1 GRAY, 2 GREEN, 4 WHITE). The IONIQ 9 stock camera drew the lane lines gray (0)
+# or white (2) and the LCA icons gray (1) with its HDA on, never green (rlog 000007ab 2026-11-29, 10 segments: lane lines
+# 0 or 2 only, LCA icons 0 or 1 only; the left line gray in 11,005 frames with the model seeing it at 0.9 or more).
+# carrot-wip befd9965 (hyundaicanfd.py create_ccnc_messages) sends the same codes to the IONIQ 9: line 2 white when the
+# line is seen, 6 green when the model allows a lane change there, 0 when not seen; LCA icon 2 green, 1 gray with a car in
+# the blind spot. While openpilot steers the copy shows openpilot's view (janpoo 11/29 17:44): not seen gray, seen white,
+# lane change allowed to that side green; LCA icon green when a lane change to that side is allowed, else white with the
+# line seen and gray without it (KOVA 12/01, below).
+# Green only for a seen line: the side-lane check looks at the lane width, not the line probability, and allowed a lane
+# change with the line next to the car below 0.4 in 701 of 55,196 steering frames (left, rlog 000007ab replay); such a
+# line stays gray, the LCA icon still shows the lane change.
+# KOVA 12/01 (janpoo 11/30 00:42, 00:52): the LCA icon has three colors per side while openpilot steers: gray (1) the lane line
+# on that side is not seen, white (4) seen but no lane change to that side now, green (2) a lane change to that side is
+# allowed now (the same hudControl.left/rightLaneChangeAvailable the lane change itself uses, kovapilot lane_display.py; with
+# the cruise MAIN off it is never allowed, so the icon is white or gray then). Before, gray meant both 'not seen' and
+# 'seen but not allowed'.
+CCNC_LANE_LINE_UNSEEN = 0
+CCNC_LANE_LINE_SEEN = 2
+CCNC_LANE_LINE_CHANGE = 6
+CCNC_LCA_ICON_UNSEEN = 1  # GRAY
+CCNC_LCA_ICON_BLOCKED = 4  # WHITE
+CCNC_LCA_ICON_AVAILABLE = 2  # GREEN
+
+
+def ccnc_lane_line(seen, change_available):
+  if not seen:
+    return CCNC_LANE_LINE_UNSEEN
+  return CCNC_LANE_LINE_CHANGE if change_available else CCNC_LANE_LINE_SEEN
+
+
+def ccnc_lca_icon(seen, change_available):
+  if change_available:
+    return CCNC_LCA_ICON_AVAILABLE
+  return CCNC_LCA_ICON_BLOCKED if seen else CCNC_LCA_ICON_UNSEEN
+
+
+# KOVA kova_txfix_1202 (janpoo 12/02 05:16, decision 1 = B): a cluster LCA icon changes only after its new value has held for
+# LCA_ICON_HOLD_NS, so the icon no longer flickers and shows a change 1 s late. The model's lane change availability behind it
+# flickered: in rlog 000007c8 (14 segments) our copies switched the LCA icons 602 times (green and white 294, gray and white 160).
+# The lane change itself still uses the live value (kovapilot); only the cluster icon waits.
+LCA_ICON_HOLD_NS = 1_000_000_000
+# no copy for this long (steering off, no stock frame): start again from the live value
+LCA_ICON_RESET_NS = 500_000_000
+# KOVA kova_lfapress2_1202 (janpoo 12/02 07:35 "NAV LCA LFA 아이콘이 자주 깜빡이고 있어 ... 해당 아이콘이 깜빡일 때 차선 표시도 같이
+# 깜빡여"): the cluster lane lines (LANELINE_LEFT/RIGHT) drawn by the copy also change only after LCA_ICON_HOLD_NS (LcaIconHold).
+# rlog 000007cb (2026-12-02, f64af162d, segments 0-15): lane line changes on the cluster that came back within 0.3 s, 261 from
+# stock camera frames let through (fixed by the panda copy insertion of kova_txfix_1202) and 71 from our own copy (live
+# leftLaneLineSeen/leftLaneChangeAvailable toggling); with the kova_txfix_1202 panda (emulated) 71 in segments 0-15 remained,
+# all from our copy. Switch: HOLD_LANE_LINES.
+HOLD_LANE_LINES = True
+
+# KOVA kova_hdaset_1202 (janpoo 12/02 10:27, plan B): while openpilot steers, the cluster lane curvature (CCNC_0x161
+# LANELINE_CURVATURE bits 100-104, panda puts the same 5 bits into ADRV_0x1ea byte 26 bits 0-4) is drawn from the openpilot
+# curvature instead of the camera, so the cluster lanes bend also while the camera HDA is off (kova_hdakeep_1202: camera HDA 0
+# = curvature in 0 to 5% of the curved road frames). The field is 4 bits size and 1 bit direction (bit 104: 0 left, 1 right).
+# Scale measured on the camera (rlogs 00000798 50-81 and 0000079c 1-5, 28-38, 54-60 of 2026-11-27, 59,631 camera frames,
+# hdaset_1202 lanean.py): with k = -carControl.actuators.curvature (1/m, left positive) the left
+# size n had a median |k| of 0.00039 (1), 0.00068 (2), 0.0011 (3), 0.00153 (6), 0.00202 (7), 0.00232 (10), 0.00337 (13),
+# 0.00407 (14), about n = |k| / CCNC_CURVATURE_STEP; the right side one less for the same |k| (0.00076 for 1, 0.00101 for 2,
+# 0.00121 for 3) and the camera sends size 0 with the right bit (1,208 frames), like carrot (hyundaicanfd.py
+# _apply_cluster_lane_lines: size - 1 to the right, at most 15). Direction: the camera bit matched the sign of k in 9,109 of
+# 9,375 nonzero frames (camera HDA 2, openpilot steering, above 3 m/s). Both frames carry the same bits (the ADRV_0x1ea bits
+# 208-212 equal the CCNC_0x161 bits 100-104 in 59,169 of 59,582 frame pairs).
+# The camera draws no curvature slower than about 6.5 m/s (frames with |k| > 0.0006: camera size 0 in 2,553 of 2,586 below
+# 6.25 m/s, 123 of 570 at 6.75 to 7.25 m/s), so neither do we (CCNC_CURVATURE_MIN_SPEED). Agreement with the camera on the same
+# rlogs (hdaset_1202 stepscan.py, camera HDA 2, openpilot steering, above 3 m/s, 26,197 frames; the scale is fitted on these
+# frames): within one size step 88.6% (step 0.00031, best 88.8% at 0.00033; the smaller step so the lanes do not bend less than
+# the camera), without the speed gate 80.6%; carrot's steering angle / 3 74.1%.
+CCNC_CURVATURE_STEP = 0.00031  # 1/m per size step
+CCNC_CURVATURE_MAX = 15
+CCNC_CURVATURE_MIN_SPEED = 6.5  # m/s
+DRAW_LANE_CURVATURE = True  # switch (carcontroller.py)
+
+
+def ccnc_curvature(curvature, v_ego):
+  """(size, direction) of the cluster lane curvature for the openpilot curvature (1/m, carControl.actuators.curvature: the
+  kovapilot sign, negative to the left) at v_ego (m/s)."""
+  if v_ego < CCNC_CURVATURE_MIN_SPEED:
+    return 0, 0
+  k = -float(curvature)
+  size = min(int(round(abs(k) / CCNC_CURVATURE_STEP)), CCNC_CURVATURE_MAX)
+  if size == 0:
+    return 0, 0
+  if k > 0:
+    return size, 0
+  return size - 1, 1
+
+
+def ccnc_curvature_value(size, direction):
+  """The DBC value of CCNC_0x161 LANELINE_CURVATURE (100|5@1- (1,15)) whose raw 5 bits are size + 16 * direction."""
+  raw = (int(size) & 0xF) | ((int(direction) & 1) << 4)
+  return (raw - 32 if raw >= 16 else raw) + 15
+
+
+class LcaIconHold:
+  """The (left, right) LCA icons shown: a side takes a new value once it has been the live value for LCA_ICON_HOLD_NS."""
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.shown = [None, None]
+    self.pending = [None, None]
+    self.pending_since = [0, 0]
+    self.last_nanos = None
+
+  def update(self, now_nanos, live):
+    if self.last_nanos is not None and not 0 <= now_nanos - self.last_nanos <= LCA_ICON_RESET_NS:
+      self.reset()
+    self.last_nanos = now_nanos
+    for i, value in enumerate(live):
+      if self.shown[i] is None or value == self.shown[i]:
+        self.shown[i] = value
+        self.pending[i] = None
+      elif value != self.pending[i]:
+        self.pending[i] = value
+        self.pending_since[i] = now_nanos
+      elif now_nanos - self.pending_since[i] >= LCA_ICON_HOLD_NS:
+        self.shown[i] = value
+        self.pending[i] = None
+    return tuple(self.shown)
+
+
+def create_ccnc_hands_on_cleared(packer, CAN, ccnc, lateral_active=False, clear_hands_on=True, set_speed=None,
+                                 cruise_icons=None, distance_bars=0, lead_followed=False, navigation_active=False,
+                                 lanes=None, lateral_off=False, hda_icon=None, lfa_ready=True, hide_lead=False,
+                                 stock_hands_off=False, lca_icons=None, clear_lane_change_prompt=False,
+                                 lane_lines=None, lane_curvature=None, lka_icon=None, clear_adas_texts=False,
+                                 lane_change_arrows=None, lane_change_targets=None, stock_lfa_green=False):
+  # Copy of the stock camera frame with only the hands-on warning and its chime removed, the LFA icon
+  # shown green while openpilot steers, and, with openpilot longitudinal, the cluster set speed
+  # (SETSPEED_SPEED) replaced by the openpilot set speed in display units, packed like SCC_CONTROL VSetDis.
+  # The stock camera keeps its own set speed there (CAN-FD angle steering car, rlog 0000079c 2026-11-27: cluster
+  # 30 km/h while openpilot and SCC_CONTROL VSetDis were 40 km/h).
+  # cruise_icons (CCNC_CRUISE_READY or CCNC_CRUISE_ENGAGED) shows the openpilot longitudinal state instead of the
+  # stock camera cruise state, with the openpilot gap bars (DISTANCE) and, unless openpilot steers, a gray LFA icon.
+  # lead_followed (openpilot longitudinal engaged with a lead) shows that lead white, as the engaged stock camera does.
+  # With cruise_icons the NAV icon is green with navigation_active (openpilot longitudinal engaged and navigation
+  # info received), else gray. lateral_off (the driver turned the steering off with the LFA button) hides the LFA icon
+  # there instead of the gray one.
+  # Every other signal, including the stock COUNTER, is copied verbatim; the packer recomputes the checksum.
+  values = dict(ccnc)
+  if clear_hands_on and values.get("ALERTS_2") in CCNC_HANDS_ON_ALERTS:
+    values["ALERTS_2"] = 0
+    values["SOUNDS_2"] = 0
+  # KOVA kova_hands26_1214 (janpoo 12/14 09:23:06 'A'): with stock_lfa_green and while openpilot steers (clear_hands_on) the ALERTS_3
+  # 26 hands-on text goes 0 too; the double chime check below then sees no text left. Panda never takes ALERTS_3 from this frame: it
+  # takes the camera's 26 to 0 itself only while this frame's LFA icon is green (lateral_active, the carcontroller.py lateral_hud;
+  # hyundai_canfd_ccnc_fwd_replace), otherwise the cluster keeps the camera text and so its chime. Other ALERTS_3 values, and every
+  # frame without the flag or while openpilot does not steer, stay.
+  # KOVA kova_hands26_1214: 초록 켬 ∧ 콤마 조향 중엔 사본도 ALERTS_3 26 → 0, 판다는 사본 LFA 초록일 때만 같은 장을 0(그 밖엔 카메라 글 그대로).
+  if stock_lfa_green and clear_hands_on and values.get("ALERTS_3") == CCNC_KEEP_HANDS_ON_ALERT:
+    values["ALERTS_3"] = 0
+  # KOVA kova_lfapress2_1202: the 'press OK to enable lane change assist' text only (CCNC_LANE_CHANGE_OK_PROMPT)
+  if (CLEAR_LANE_CHANGE_OK_PROMPT and clear_lane_change_prompt and
+      values.get("ALERTS_2") == CCNC_LANE_CHANGE_OK_PROMPT):
+    values["ALERTS_2"] = 0
+  # KOVA kova_advmsg_1203: with openpilot longitudinal no stock cruise, lane change assist or HDA/LFA off text (CCNC_ADAS_TEXTS),
+  # also without openpilot steering; the sounds stay
+  if clear_adas_texts:
+    for name, listed in CCNC_ADAS_TEXTS.items():
+      if values.get(name) in listed:
+        values[name] = 0
+  # KOVA kova_handsnd_fix_1201: stock_hands_off (the stock LFA frame asks for the hands-off warning, stock_hda_road.lfa_hands_off)
+  # also clears the chime the stock camera keeps after its text went down (ALERTS_2 0), unless a collision warning is shown.
+  # KOVA kova_beepfix_1204 (janpoo 12/04 08:31 "A"): looked at after every text removal above, not before them. Before, the
+  # stock camera turned its red hands-on text into 6 'press OK' with the chime still on (rlog 000007d4 2026-12-04
+  # 07:46:21.56-22.71, 24 frames): the chime check saw text 6, then only the text went, a chime without a text on the cluster.
+  # stock_hands_off now also lasts 0.3 s after the stock LFA last asked (carcontroller.py, stock_hda_road.LfaHandsOffHold).
+  if (clear_hands_on and stock_hands_off and values.get("ALERTS_2") == 0 and
+      values.get("ALERTS_1") == CCNC_NO_COLLISION_ALERT):
+    values["SOUNDS_2"] = 0
+  # KOVA kova_stocklfachime_1209 (janpoo 12/09 00:39·01:26 'A'): with stock_lfa_green, while openpilot steers (clear_hands_on)
+  # and with no text left on the cluster after every removal above (CCNC_ALERT_FIELDS all 0), the camera's double chime
+  # (SOUNDS_4 2) goes 0. Every other sound, every other SOUNDS_4 value and a chime with a text stay stock; panda takes only
+  # this 2 to 0 (hyundai_canfd_ccnc_fwd_replace).
+  # KOVA kova_stocklfachime_1209: 초록 켬 ∧ 콤마 조향 ∧ 위 글 지우기 뒤 계기판에 남는 글 없음이면 카메라 '두 번 울림'(SOUNDS_4 2)만 0.
+  if (stock_lfa_green and clear_hands_on and values.get("SOUNDS_4") == CCNC_DOUBLE_CHIME and
+      all(values.get(name, 0) == 0 for name in CCNC_ALERT_FIELDS)):
+    values["SOUNDS_4"] = 0
+  if cruise_icons is not None:
+    values.update(cruise_icons)
+    values["LFA_ICON"] = CCNC_LFA_ICON_HIDDEN if (lateral_off or not lfa_ready) else CCNC_LFA_ICON_READY
+    if distance_bars > 0 and cruise_icons is not CCNC_CRUISE_OFF:
+      values["DISTANCE"] = distance_bars
+    if lead_followed:
+      values["DISTANCE_LEAD"] = CCNC_DISTANCE_LEAD_FOLLOWED
+    values["NAV_ICON"] = CCNC_NAV_ICON_ACTIVE if navigation_active else CCNC_NAV_ICON_READY
+    if cruise_icons is CCNC_CRUISE_OFF:
+      values["NAV_ICON"] = 0
+  # KOVA: hda_icon and hide_lead change bits outside the cruise display: only with control authority (panda passes them
+  # only while it allows controls)
+  if hda_icon is not None:
+    values["HDA_ICON"] = hda_icon
+  if hide_lead:
+    values["DISTANCE_LEAD"] = 0
+    values["DISTANCE_SPACING"] = 0
+  if lateral_active:
+    values["LFA_ICON"] = CCNC_LFA_ICON_ACTIVE
+    # lanes: (left seen, right seen, left lane change allowed, right lane change allowed), see CCNC_LANE_LINE_*
+    if lanes is not None:
+      left_seen, right_seen, left_change, right_change = lanes
+      values["LANELINE_LEFT"] = ccnc_lane_line(left_seen, left_change)
+      values["LANELINE_RIGHT"] = ccnc_lane_line(right_seen, right_change)
+      values["LCA_LEFT_ICON"] = ccnc_lca_icon(left_seen, left_change)
+      values["LCA_RIGHT_ICON"] = ccnc_lca_icon(right_seen, right_change)
+      # lca_icons: the held icons (LcaIconHold, kova_txfix_1202) instead of the live ones
+      if lca_icons is not None:
+        values["LCA_LEFT_ICON"], values["LCA_RIGHT_ICON"] = lca_icons
+      # lane_lines: the held lane lines (LcaIconHold, kova_lfapress2_1202) instead of the live ones
+      if lane_lines is not None:
+        values["LANELINE_LEFT"], values["LANELINE_RIGHT"] = lane_lines
+  # lane_curvature: (size, direction) from ccnc_curvature (kova_hdaset_1202), only while openpilot steers; else the camera's
+  if lane_curvature is not None:
+    values["LANELINE_CURVATURE"] = ccnc_curvature_value(*lane_curvature)
+  # lka_icon: ccnc_lka_icon (kova_lanemode2_1202), only while openpilot steers; else the camera's
+  if lka_icon is not None:
+    values["LKA_ICON"] = lka_icon
+  # lane_change_arrows / lane_change_targets: (left, right) from ccnc_lane_change_display (kova_lcdisplay_1205), only while
+  # openpilot steers; a side that is False keeps the camera's value
+  if lane_change_arrows is not None:
+    for name, draw in zip(("LCA_LEFT_ARROW", "LCA_RIGHT_ARROW"), lane_change_arrows, strict=True):
+      if draw:
+        values[name] = CCNC_LANE_CHANGE_ARROW
+  if lane_change_targets is not None:
+    for name, draw in zip(("LANE_LEFT", "LANE_RIGHT"), lane_change_targets, strict=True):
+      if draw:
+        values[name] = CCNC_LANE_CHANGE_TARGET
+  if set_speed is not None:
+    values["SETSPEED_SPEED"] = set_speed
+  # KOVA kova_lfagreen3_1208 (janpoo 12/08 13:37): with stock_lfa_green (ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN) the camera keeps its
+  # own LFA green also while openpilot rests, so the cluster shows green only while openpilot steers (lateral_active above):
+  # otherwise a green (2) goes gray (1), 0 and every other value stay (panda does the same, hyundai_canfd_ccnc_fwd_replace).
+  # KOVA kova_lfagreen3_1208: 비트 켬이면 콤마가 조향 안 할 때 카메라 LFA 초록(2)만 회색(1)으로.
+  if stock_lfa_green and not lateral_active and values.get("LFA_ICON") == CCNC_LFA_ICON_ACTIVE:
+    values["LFA_ICON"] = CCNC_LFA_ICON_READY
+  return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)
 
 
 def create_suppress_lfa(packer, CAN, lfa_block_msg, lka_steering_alt):
@@ -124,7 +676,7 @@ def create_lfahda_cluster(packer, CAN, enabled):
   return packer.make_can_msg("LFAHDA_CLUSTER", CAN.ECAN, values)
 
 
-def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control):
+def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control, hold=None):
   jerk = 5
   jn = jerk / 50
   if not enabled or gas_override:
@@ -151,7 +703,75 @@ def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_ov
     "SET_ME_TMP_64": 0x64,
     "DISTANCE_SETTING": hud_control.leadDistanceBars,
   }
+  values.update(hold_frame_values(hold, jerk))
 
+  return packer.make_can_msg("SCC_CONTROL", CAN.ECAN, values)
+
+
+def hold_frame_values(hold, jerk):
+  """KOVA kova_hillhold_fix_1201: the standstill hold (standstill_hold.HoldFrame) replaces the actuation fields, also with
+  openpilot cruise off or in standby (ACCMode 1 while held). None: no change."""
+  if hold is None:
+    return {}
+  return {
+    "ACCMode": 1,
+    "StopReq": 1 if hold.stop_req else 0,
+    "aReqValue": hold.accel,
+    "aReqRaw": hold.accel_raw,
+    "JerkLowerLimit": jerk,
+  }
+
+
+# KOVA kova_stopaeb2_1206 (janpoo 12/05 23:49:19, E1): the down jerk while openpilot brakes for a standing lead it may hit
+# (CarControl.kovaStoppedLeadBrake): the request goes down 0.2 m/s^2 a frame (20 ms) and JerkLowerLimit is 10 m/s^3 (DBC up to
+# 12.7); up, JerkUpperLimit, the hold frame and every other field as before. Panda checks the request values only.
+STOPPED_LEAD_JERK = 10.0  # m/s^3
+
+
+def create_acc_control_from_stock(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control,
+                                  stock_scc_control, counter=None, hold=None, emergency=False):
+  """Replace only longitudinal actuation fields in a stock camera SCC frame.
+
+  Reconstructing the complete decoded template preserves every DBC-defined
+  object, warning, fault, and reserved field. CANPacker regenerates checksum.
+  emergency (CarControl.kovaStoppedLeadBrake): down at STOPPED_LEAD_JERK.
+  """
+  jerk = 5
+  jerk_step = jerk / 50
+  jerk_lower = STOPPED_LEAD_JERK if emergency else jerk
+  if not enabled or gas_override:
+    accel_value, accel_raw = 0, 0
+  else:
+    accel_raw = accel
+    accel_value = np.clip(accel, accel_last - jerk_lower / 50, accel_last + jerk_step)
+
+  values = dict(stock_scc_control)
+  values.pop("CHECKSUM", None)
+  if counter is None:
+    counter = (int(stock_scc_control.get("COUNTER", 0)) + 1) % 0x100
+  values.update({
+    "COUNTER": counter,
+    "ACCMode": 0 if not enabled else (2 if gas_override else 1),
+    "MainMode_ACC": 1,
+    "StopReq": 1 if stopping else 0,
+    "aReqValue": accel_value,
+    "aReqRaw": accel_raw,
+    "VSetDis": set_speed,
+    "JerkLowerLimit": jerk_lower if enabled else 1,
+    "JerkUpperLimit": 3.0,
+    "DISTANCE_SETTING": hud_control.leadDistanceBars,
+    # KOVA: the acceleration limit band is a longitudinal field too, not a camera field to keep: NEW_SIGNAL_2 (bits 168-169)
+    # and NEW_SIGNAL_8 (bits 170-173) together are AccelLimitBandUpper in carrot (SCC_CONTROL 173|6@0+, 0.02 m/s^2).
+    # While the camera's own cruise slows to its lower set speed it sends 63 (1.26) there, and with that copied the car
+    # follows the camera, not our aReqValue (Ioniq 9 rlogs 2026-11-29, engaged camera cruise asking -0.7 m/s^2:
+    # band 0 -> car on our request in 5,122 frames, on the camera in 12 (000007ab seg 12); band 63 -> ours 34 and 21,
+    # camera 1,172 and 927 (000007ab seg 20, 000007b1 seg 19); after an accelerator raise of our set speed the car slowed
+    # 64 -> 53 km/h in 5.5 s with our request 0 to +0.4). carrot-wip befd9965 create_acc_control_scc2 sends 0
+    # ("1.26 = no acceleration"); upstream and sunnypilot build a fresh frame, also 0.
+    "NEW_SIGNAL_2": 0,
+    "NEW_SIGNAL_8": 0,
+  })
+  values.update(hold_frame_values(hold, jerk))
   return packer.make_can_msg("SCC_CONTROL", CAN.ECAN, values)
 
 

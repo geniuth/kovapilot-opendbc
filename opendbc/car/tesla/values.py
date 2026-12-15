@@ -41,6 +41,29 @@ class TeslaPlatformConfig(PlatformConfig):
   dbc_dict: DbcDict = field(default_factory=lambda: {Bus.party: 'tesla_model3_party'})
 
 
+class TeslaFlags(IntFlag):
+  LONG_CONTROL = 1
+  MISSING_DAS_SETTINGS = 4
+
+  # deprecated flags
+  # old 2-bit FW is now dashcammed
+  DAS_STEERING_3_BIT_DEPRECATED = 2
+
+
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the Tesla flags KOVA added, in
+# CarParams.kovaFlags (opendbc/car/kova_flags.py), so TeslaFlags above has the stock members (commaai/opendbc 5cb4ca34). Same
+# names as they had in TeslaFlags (8, 16, 32), new values from the lowest bit.
+# KOVA kova_adrvonly2_1210: 우리가 더한 테슬라 표시는 CarParams.kovaFlags 칸에(위 TeslaFlags 는 순정 칸 그대로). 이름 그대로, 값은 1 부터.
+class TeslaKovaFlags(IntFlag):
+  # The platform is identified only while its CAN layout and control paths are being validated (KOVA_PLATFORM_FLAGS).
+  PASSIVE_ONLY = 1
+  # Gen2 bus layout observed in the fingerprint: DAS_status is sent as 0x399 instead of 0x39b,
+  # UI_warning (0x311) is absent and DAS_settings is read from the party bus.
+  GEN2_LAYOUT = 2
+  # Vehicle CAN is connected on bus 1 (VCFRONT_lighting 0x3F5 seen): turn signals and door latches are read from it.
+  GEN2_VEHICLE_BUS = 4
+
+
 class CAR(Platforms):
   TESLA_MODEL_3 = TeslaPlatformConfig(
     [
@@ -59,6 +82,13 @@ class CAR(Platforms):
     CarSpecs(wheelbase=2.890, steerRatio=12.0),
     {Bus.party: 'tesla_model3_party', Bus.radar: 'tesla_radar_continental_generated'},
   )
+  # Uses the regular Model Y specs (wheelbase 2.890 m). The long-wheelbase Model Y L (3.040 m) is a
+  # different vehicle and is not identified by this platform.
+  TESLA_MODEL_Y_HW45 = TeslaPlatformConfig(
+    [],
+    TESLA_MODEL_Y.specs,
+    {Bus.party: "tesla_model3_party", Bus.adas: "tesla_model3_vehicle"},
+  )
   TESLA_MODEL_X = TeslaPlatformConfig(
     [TeslaCarDocsHW4("Tesla Model X (with HW4) 2024")],
     CarSpecs(wheelbase=2.960, steerRatio=12.0),
@@ -66,7 +96,7 @@ class CAR(Platforms):
 
 
 FW_QUERY_CONFIG = FwQueryConfig(
-  fw_version_regex=br".+,[EYX]\d?[A-Z]*\d{3}\.\d+(?:\.\d+)?",
+  fw_version_regex=br".+,(?:[EYX]\d?[A-Z]*\d{3}|DL005)\.\d+(?:\.\d+)?",
   requests=[
     Request(
       [StdQueries.TESTER_PRESENT_REQUEST, StdQueries.SUPPLIER_SOFTWARE_VERSION_REQUEST],
@@ -110,20 +140,99 @@ class CarControllerParams:
 
 class TeslaSafetyFlags(IntFlag):
   LONG_CONTROL = 1
+  # Gen2 bus layout: panda does not expect UI_warning (0x311)
+  GEN2_LAYOUT = 4
+  # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): with GEN2_LAYOUT, a driver steering
+  # override (hands-on level 3, above 5 Nm) pauses openpilot steering instead of disengaging (panda tesla.h)
+  # KOVA kova_teslasoftovimpl_1211: Gen2 + 이 비트 = 핸들 세게(손 감지 3·5 Nm) 잡으면 해제 대신 조향만 쉼(판다 tesla.h)
+  GEN2_STEER_PAUSE = 8
 
   # deprecated flags
   DAS_STEERING_3_BIT_DEPRECATED = 2
 
 
-class TeslaFlags(IntFlag):
-  LONG_CONTROL = 1
-  MISSING_DAS_SETTINGS = 4
+# Gen2 bus layout markers
+GEN2_DAS_STATUS_ADDR = 0x399
+UI_WARNING_ADDR = 0x311
 
-  # deprecated flags
-  # old 2-bit FW is now dashcammed
-  DAS_STEERING_3_BIT_DEPRECATED = 2
+# Messages that must be present in the fingerprint before the Gen2 layout is configured with the
+# steering safety model. Missing any of them keeps the vehicle on the receive-only configuration.
+GEN2_REQUIRED_MSGS: dict[int, tuple[int, ...]] = {
+  CANBUS.party: (
+    0x118,  # DI_systemStatus: gear, accelerator
+    0x145,  # ESP_status: brake
+    0x155,  # ESP_B: standstill, 2nd speed
+    0x257,  # DI_speed
+    0x286,  # DI_state: cruise, autopark
+    0x293,  # DAS_settings: stock Autosteer setting
+    0x370,  # EPAS3S_sysStatus: steering angle, hands on, EPS status
+  ),
+  CANBUS.vehicle: (
+    0x102,  # VCLEFT_doorStatus: left door latches
+    0x103,  # VCRIGHT_doorStatus: right door and trunk latches
+    0x3F5,  # VCFRONT_lighting: turn signals
+  ),
+  CANBUS.autopilot_party: (
+    0x129,  # SCCM_steeringAngleSensor: steering rate
+    0x2B9,  # DAS_control: stock ACC, AEB
+    0x399,  # DAS_statusGen2: blind spot
+    0x488,  # DAS_steeringControl: stock LKAS
+  ),
+}
 
+# Gen2 doors: latch states on vehicle CAN (bus 1). A door counts as closed only in LATCH_CLOSED (2), every other value
+# (SNA, OPENED, CLOSING, OPENING, AJAR, TIMEOUT, DEFAULT, FAULT) reads as open. The front frunk has no latch here.
+# VehicleStatus (0x1E5) bit 18 is not used for doors: on the target vehicle it stayed 0 with all doors closed
+# (11/29 logs, and the first 6.8 s of the 11/30 drive).
+GEN2_DOOR_LATCHES: tuple[tuple[str, str], ...] = (
+  ("VCLEFT_doorStatus", "VCLEFT_frontLatchStatus"),
+  ("VCLEFT_doorStatus", "VCLEFT_rearLatchStatus"),
+  ("VCRIGHT_doorStatus", "VCRIGHT_frontLatchStatus"),
+  ("VCRIGHT_doorStatus", "VCRIGHT_rearLatchStatus"),
+  ("VCRIGHT_doorStatus", "VCRIGHT_trunkLatchStatus"),
+)
+DOOR_LATCH_CLOSED = 2
+
+# DI_vehicleSpeed raw 4095 is "SNA" (tesla_model3_party.dbc VAL_ 599) and decodes to 4095 * 0.08 - 40 = 287.6 km/h
+DI_SPEED_SNA_KPH = 4095 * 0.08 - 40
 
 DBC = CAR.create_dbc_map()
 
 STEER_THRESHOLD = 1
+
+# KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): TESLA_MODEL_Y_HW45 Gen2 lateral
+# activation values, used only on the Gen2 layout (CarParams flag GEN2_LAYOUT, panda safety param 4).
+# KOVA kova_teslasteer_1210: 테슬라 모델 Y HW4.5 Gen2 조향 켜기 값 — Gen2(CarParams GEN2_LAYOUT 비트, 판다 param 4)에서만 씀.
+# Steer ratio fit to the target car's 12/09 logs (yaw rate, 18-78 km/h: 13.9-14.0), for CarParams and the panda angle limits.
+# KOVA kova_teslasteer_1210: 이 차 12/09 기록으로 잰 조향비(13.9~14.0) — CarParams 와 판다 각도·각속도 한계 둘 다.
+HW45_GEN2_STEER_RATIO = 14.0
+# Driver buckle on vehicle CAN 0x3A1 page 0: no page 0 frame for this long reads unlatched (every 0.1 s, longest 0.11 s in 4 logs).
+# KOVA kova_teslasteer_1210: 0x3A1 페이지 0 장이 이만큼 안 오면 풀림(0.1 s 마다, 4경로 정상 최대 0.11 s).
+GEN2_BUCKLE_PAGE0_TIMEOUT_NS = 500_000_000
+# A torsion bar torque above this (Nm) disengages like EPAS3S_handsOnLevel 3, panda tesla.h does the same on the Gen2 layout.
+# KOVA kova_teslasteer_1210: 핸들 비틀림이 이 값(Nm)을 넘으면 놓음(handsOnLevel 3 과 같게, 판다 tesla.h Gen2 와 같음).
+GEN2_STEER_DISENGAGE_TORQUE = 5.0
+# KOVA kova_tesladm_1210 (janpoo 12/10 20:25 'A'): right scroll wheel press on vehicle CAN 0x3C2 page 1: no page 1 frame
+# for this long reads not pressed (about every 0.1 s, like the 0x3A1 page 0 buckle above).
+# KOVA kova_tesladm_1210: 0x3C2 page 1(오른쪽 휠 누름) 장이 이만큼 안 오면 '안 누름'(약 0.1 s 마다, 위 0x3A1 버클과 같은 값).
+GEN2_SWC_PAGE1_TIMEOUT_NS = 500_000_000
+# KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): steering pause on a driver override
+# (TeslaSafetyFlags.GEN2_STEER_PAUSE). The pause ends after the hands-on level is below 3, the EPS reads EAC_AVAILABLE and
+# the torsion bar torque is below GEN2_PAUSE_RESUME_TORQUE for GEN2_PAUSE_RESUME_TIME without a break (panda tesla.h ends its
+# pause on the first such frame, so it is already over). openpilot then takes the wheel back from the measured angle with its
+# angle rate growing by GEN2_PAUSE_RESUME_ANGLE_ACCEL until the normal limits. The EPS reads EAC_INHIBITED while the driver
+# holds the wheel (it is back 0.06-0.53 s after hands-on < 3 on this car, RESULT 2-2): during the pause and up to
+# GEN2_PAUSE_FAULT_GRACE after the last override frame that is not a steering fault (no alert), later it is again.
+# KOVA kova_teslasoftovimpl_1211: 핸들 세게 잡음 = 조향만 쉼 — 손 감지 < 3 ∧ EAC_AVAILABLE ∧ 비틀림 < 0.5 Nm 이 1.0 s 이어지면
+# KOVA kova_teslasoftovimpl_1211: 다시 잡음(판다는 그 첫 장에 이미 풂). 되돌릴 땐 지금 각에서 각속도를 300 °/s² 로 키워 감(보통 한계까지).
+# KOVA kova_teslasoftovimpl_1211: 잡는 동안 EPS 는 EAC_INHIBITED → 쉼 중·마지막 세게 잡은 장 뒤 1.0 s 까지는 조향 고장 아님(알림 0), 그 뒤엔 고장.
+GEN2_PAUSE_RESUME_TORQUE = 0.5  # Nm
+GEN2_PAUSE_RESUME_TIME = 1.0  # s
+GEN2_PAUSE_RESUME_ANGLE_ACCEL = 300.0  # deg/s^2
+GEN2_PAUSE_FAULT_GRACE = 1.0  # s
+
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the platforms' KOVA flags (CarParams.kovaFlags,
+# set by the interface like a platform config's flags). KOVA kova_adrvonly2_1210: 플랫폼마다 붙는 우리 표시(전엔 플랫폼 flags=).
+KOVA_PLATFORM_FLAGS: dict[str, TeslaKovaFlags] = {
+  CAR.TESLA_MODEL_Y_HW45: TeslaKovaFlags.PASSIVE_ONLY,
+}

@@ -1,12 +1,13 @@
 import re
 from dataclasses import dataclass, field
-from enum import IntFlag
+from enum import Enum, IntFlag
 
 from opendbc.car import Bus, CarSpecs, DbcDict, PlatformConfig, Platforms, uds
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.structs import CarParams
 from opendbc.car.docs_definitions import CarHarness, CarDocs, CarParts
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, p16
+from opendbc.car.lateral import AngleSteeringLimits
 
 Ecu = CarParams.Ecu
 
@@ -14,6 +15,15 @@ Ecu = CarParams.Ecu
 class CarControllerParams:
   ACCEL_MIN = -3.5 # m/s^2
   ACCEL_MAX = 2.0 # m/s^2
+  # KOVA kova_sharpturn_1202: up to 30 km/h the command may turn 1.0 deg/frame (100 deg/s, 2.4 m/s^3 lateral jerk at 30 km/h on
+  # the IONIQ 9, under the 3.6 panda limit) and unwind 1.2, so the 9 degree lead (carcontroller ANGLE_LOW_SPEED_MEASURED_ERROR,
+  # the wheel at about 90 deg/s) is the limit and not this table; from 50.4 km/h (14 m/s) the old line again.
+  # Before: [0, 5, 25] m/s -> up [1.2, 0.8, 0.2], down [1.5, 1.0, 0.3] (72 deg/s at 27 km/h).
+  ANGLE_LIMITS = AngleSteeringLimits(
+    175.0,
+    ([0.0, 5.0, 8.33, 14.0, 25.0], [1.2, 1.0, 1.0, 0.53, 0.2]),
+    ([0.0, 5.0, 8.33, 14.0, 25.0], [1.5, 1.2, 1.2, 0.685, 0.3]),
+  )
 
   def __init__(self, CP):
     self.STEER_DELTA_UP = 3
@@ -66,6 +76,16 @@ class HyundaiSafetyFlags(IntFlag):
   CANFD_LKA_STEER_MSG_ALT = 128
   FCEV_GAS = 256
   ALT_LIMITS_2 = 512
+  CANFD_ANGLE_STEERING = 1024
+  # KOVA steering.auto_blinker: the turn signal request in SPAS1 0x165 / SPAS2 0x16A on the car bus right after the parking
+  # ECU's own frame (safety/modes/hyundai_canfd.h, opendbc/car/hyundai/spas_blinker.py). Set per session by kovapilot.
+  CANFD_SPAS_BLINKER = 2048
+  # KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): the driver's turn signal (the one-touch hold and
+  # its lane change) held by the camera ADRV_0x1ea byte 3 bits 5-6, which panda ORs in from a kept host copy (safety/modes/
+  # hyundai_canfd.h, spas_blinker.py); only with CANFD_SPAS_BLINKER on angle steering. Set per session by kovapilot (labs
+  # steering.driver_blinker_adrv_hold). 4096 = the bit above CANFD_SPAS_BLINKER (ALTERNATIVE_EXPERIENCE has only 1, 2, 4 left).
+  # KOVA kova_adrvhold2_1209: 운전자 깜빡이 유지를 0x1EA 로(판다가 사본의 byte 3 비트 5·6 을 카메라 값에 OR). 시동마다 kovapilot 이 세움.
+  CANFD_ADRV_BLINK_HOLD = 4096
 
 
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:
@@ -150,6 +170,34 @@ class HyundaiFlags(IntFlag):
   HAS_BSM = 2 ** 27  # blind spot monitoring
 
 
+# KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the Hyundai flags KOVA added, in
+# CarParams.kovaFlags (opendbc/car/kova_flags.py), so HyundaiFlags above stays as stock (commaai/opendbc 5cb4ca34). Same names
+# as they had in HyundaiFlags (2 ** 28 .. 2 ** 31), new values from the lowest bit; SPAS_BLINKER was CarParams.kovaSpasBlinker.
+# KOVA kova_adrvonly2_1210: 우리가 더한 현대 표시는 CarParams.kovaFlags 칸에(위 HyundaiFlags 는 순정 그대로). 이름 그대로, 값은 1 부터.
+class HyundaiKovaFlags(IntFlag):
+  # The platform uses the CAN-FD LFA_ALT angle steering API. This flag is set
+  # only after the platform capability and observed CAN topology agree.
+  CANFD_ANGLE_STEERING = 1
+  # Passive evidence matches a typed CAN-FD longitudinal profile. This is a
+  # candidate flag only and does not enable longitudinal control or safety.
+  CANFD_LONGITUDINAL_CANDIDATE = 2
+  # The front radar object list (group 3, 0x400-0x41D, 24 bytes) is on the A-CAN.
+  # Set from the fingerprint only; radar points are then parsed and radarUnavailable is False.
+  CANFD_RADAR_GROUP3 = 4
+  # The stock camera's surrounding-vehicle cells (CCNC_0x162, 32 bytes) are on the camera bus. Set from the
+  # fingerprint only; carState.sideCells is then filled (read only, nothing is sent).
+  CANFD_SIDE_CELLS = 8
+  # The car can take a turn signal request in the parking ECU's SPAS1 0x165 / SPAS2 0x16A frames (CAN-FD camera SCC, the frames
+  # with 24 / 32 bytes and BLINKER_STALKS 0x3C1 with 8 bytes on the car bus in the fingerprint, spas_blinker.py). Read only
+  # until the session sets the panda flag (steering.auto_blinker).
+  SPAS_BLINKER = 16
+  # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:11·10:17 '가') 1: the camera's ADRV_0x1ea with 32 bytes was on the camera bus in
+  # this start's fingerprint (CAN-FD camera SCC with angle steering): kovapilot holds the driver's turn signal (the one-touch
+  # hold and its lane change) only on such a car, by that frame (spas_blinker.py create_adrv_hold_copy), never by SPAS.
+  # KOVA kova_adrvonly2_1210: 시동 지문 카메라 버스에 0x1EA 32 B 가 보인 카메라 SCC 각도 조향 차 — 운전자 깜빡이 유지는 이 차만, 0x1EA 로.
+  CANFD_ADRV_HOLD_FP = 32
+
+
 @dataclass
 class HyundaiCarDocs(CarDocs):
   package: str = "Smart Cruise Control (SCC)"
@@ -167,12 +215,142 @@ class HyundaiPlatformConfig(PlatformConfig):
       self.specs = self.specs.override(minSteerSpeed=32 * CV.MPH_TO_MS)
 
 
+class HyundaiCanFDSteeringApi(Enum):
+  TORQUE_AUTO = "torque_auto"
+  ANGLE_LFA_ALT = "angle_lfa_alt"
+
+
+class HyundaiCanFDBusRole(Enum):
+  CAM = "CAM"
+  ECAN = "ECAN"
+
+
+class HyundaiCanFDHarnessConnection(Enum):
+  UNKNOWN = "unknown"
+  ADAS = "adas"
+
+
+class HyundaiCanFDEcuDisableStrategy(Enum):
+  UNCONFIGURED = "unconfigured"
+  NONE = "none"
+  RADAR = "radar"
+  ADAS = "adas"
+
+
+class HyundaiCanFDStockSafetyStatus(Enum):
+  UNVERIFIED = "unverified"
+  PRESERVED = "preserved"
+
+
+@dataclass(frozen=True)
+class HyundaiCanFDMessageRequirement:
+  role: HyundaiCanFDBusRole
+  address: int
+  dlc: int
+
+
+@dataclass(frozen=True)
+class HyundaiCanFDSteeringConfig:
+  api: HyundaiCanFDSteeringApi = HyundaiCanFDSteeringApi.TORQUE_AUTO
+  command_address: int | None = None
+  command_dlc: int | None = None
+  stock_bus: HyundaiCanFDBusRole | None = None
+  command_bus: HyundaiCanFDBusRole | None = None
+  measured_angle_signal: str | None = None
+  required_messages: tuple[HyundaiCanFDMessageRequirement, ...] = ()
+
+
+@dataclass(frozen=True)
+class HyundaiCanFDLongitudinalConfig:
+  harness_connection: HyundaiCanFDHarnessConnection = HyundaiCanFDHarnessConnection.UNKNOWN
+  stock_scc_bus: HyundaiCanFDBusRole | None = None
+  command_bus: HyundaiCanFDBusRole | None = None
+  command_address: int | None = None
+  command_dlc: int | None = None
+  command_frequency_hz: int | None = None
+  ecu_disable_strategy: HyundaiCanFDEcuDisableStrategy = HyundaiCanFDEcuDisableStrategy.UNCONFIGURED
+  stock_aeb_fcw_status: HyundaiCanFDStockSafetyStatus = HyundaiCanFDStockSafetyStatus.UNVERIFIED
+  required_messages: tuple[HyundaiCanFDMessageRequirement, ...] = ()
+
+  def __post_init__(self):
+    command_fields = (self.stock_scc_bus, self.command_bus, self.command_address, self.command_dlc, self.command_frequency_hz)
+    if any(field is not None for field in command_fields) != all(field is not None for field in command_fields):
+      raise ValueError("CAN-FD longitudinal command metadata must be complete")
+    if self.configured:
+      if self.command_dlc is None or self.command_frequency_hz is None:
+        raise ValueError("configured CAN-FD longitudinal profiles require command metadata")
+      if self.harness_connection == HyundaiCanFDHarnessConnection.UNKNOWN:
+        raise ValueError("configured CAN-FD longitudinal profiles require a harness connection")
+      if self.ecu_disable_strategy == HyundaiCanFDEcuDisableStrategy.UNCONFIGURED:
+        raise ValueError("configured CAN-FD longitudinal profiles require an ECU disable strategy")
+      if self.command_dlc <= 0 or self.command_frequency_hz <= 0:
+        raise ValueError("configured CAN-FD longitudinal profiles require positive DLC and frequency")
+      if not self.required_messages:
+        raise ValueError("configured CAN-FD longitudinal profiles require passive evidence")
+
+  @property
+  def configured(self) -> bool:
+    return self.command_address is not None
+
+
 @dataclass
 class HyundaiCanFDPlatformConfig(PlatformConfig):
   dbc_dict: DbcDict = field(default_factory=lambda: {Bus.pt: "hyundai_canfd_generated"})
 
   def init(self):
     self.flags |= HyundaiFlags.CANFD
+
+
+# CAN-FD angle steering is chosen from the messages a car sends (bus, address and length), not from its
+# platform or firmware versions. The camera sends the stock angle command LFA_ALT (0xCB) and SCC_CONTROL
+# (0x1A0) on the camera bus; the ECAN carries the EV accelerator (0x35), cruise buttons (0x1CF), MDPS (0xEA)
+# and the other frames that panda safety checks in its angle steering mode.
+CANFD_ANGLE_STEERING_PROFILE = HyundaiCanFDSteeringConfig(
+  api=HyundaiCanFDSteeringApi.ANGLE_LFA_ALT,
+  command_address=0xCB,
+  command_dlc=24,
+  stock_bus=HyundaiCanFDBusRole.CAM,
+  command_bus=HyundaiCanFDBusRole.ECAN,
+  measured_angle_signal="MDPS_EstStrAnglVal",
+  required_messages=(
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.CAM, 0xCB, 24),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.CAM, 0x1A0, 32),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0x35, 32),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0xA0, 24),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0x125, 16),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0x175, 24),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0x1CF, 8),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0xEA, 24),
+  ),
+)
+
+# openpilot longitudinal on CAN-FD angle steering cars, also chosen from the messages a car sends.
+CANFD_ANGLE_LONGITUDINAL_PROFILE = HyundaiCanFDLongitudinalConfig(
+  # The physical harness is connected at the ADAS module, while passive
+  # evidence shows stock SCC_CONTROL arriving on CAM and replacement
+  # SCC_CONTROL being transmitted on ECAN. The two facts are independent.
+  harness_connection=HyundaiCanFDHarnessConnection.ADAS,
+  stock_scc_bus=HyundaiCanFDBusRole.CAM,
+  command_bus=HyundaiCanFDBusRole.ECAN,
+  command_address=0x1A0,
+  command_dlc=32,
+  command_frequency_hz=50,
+  # The known-good route does not disable 0x730 or 0x7D0 (same as carrot's
+  # camera-SCC mode): only SCC_CONTROL is replaced, so the stock camera/ADAS
+  # ECUs keep running. Whether stock AEB/FCW still act while openpilot owns
+  # longitudinal has NOT been verified on the car, so the status stays
+  # UNVERIFIED. It no longer blocks the opt-in alpha longitudinal choice.
+  ecu_disable_strategy=HyundaiCanFDEcuDisableStrategy.NONE,
+  stock_aeb_fcw_status=HyundaiCanFDStockSafetyStatus.UNVERIFIED,
+  required_messages=(
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.CAM, 0x1A0, 32),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.CAM, 0x12A, 16),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0x35, 32),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0xA0, 24),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0x175, 24),
+    HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0x1CF, 8),
+  ),
+)
 
 
 class CAR(Platforms):
@@ -373,6 +551,11 @@ class CAR(Platforms):
     HYUNDAI_IONIQ_5.specs,
     flags=HyundaiFlags.EV | HyundaiFlags.CANFD_NO_RADAR_DISABLE,
   )
+  HYUNDAI_IONIQ_9 = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Hyundai Ioniq 9 2025", "All", car_parts=CarParts.common([CarHarness.hyundai_m]))],
+    CarSpecs(wheelbase=3.13, steerRatio=16.02),
+    flags=HyundaiFlags.EV,
+  )
   HYUNDAI_TUCSON_4TH_GEN = HyundaiCanFDPlatformConfig(
     [
       HyundaiCarDocs("Hyundai Tucson 2022", car_parts=CarParts.common([CarHarness.hyundai_n])),
@@ -553,6 +736,17 @@ class CAR(Platforms):
     CarSpecs(wheelbase=2.9, steerRatio=16, tireStiffnessFactor=0.65),
     flags=HyundaiFlags.EV,
   )
+  # KOVA kova_ev9impl_1205 (janpoo 2026-12-05 09:29): the Kia EV9 as carrot registers it (carrot 66a728ae values.py:828-834:
+  # mass 2625 kg, wheelbase 3.1 m, steer ratio 16.02, harness hyundai_k, flags EV | ANGLE_CONTROL). kova's CarSpecs has no
+  # mass field and no ANGLE_CONTROL flag: angle steering and longitudinal follow the messages the car sends, like the IONIQ 9.
+  # The docs name needs a model year (test_docs): 2024 from the camera firmware dates (2023-04..06) and sunnypilot's
+  # "Kia EV9 2024", docs only. No EV9 drive has been seen.
+  # KOVA: carrot 등록 EV9. 각도 조향·종방향은 아이오닉 9처럼 차가 보내는 메시지로 정함. 문서 연식 2024는 문서에만 쓰임.
+  KIA_EV9 = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Kia EV9 2024", car_parts=CarParts.common([CarHarness.hyundai_k]))],
+    CarSpecs(wheelbase=3.1, steerRatio=16.02),
+    flags=HyundaiFlags.EV,
+  )
   KIA_CARNIVAL_4TH_GEN = HyundaiCanFDPlatformConfig(
     [
       HyundaiCarDocs("Kia Carnival 2022-24", car_parts=CarParts.common([CarHarness.hyundai_a])),
@@ -620,6 +814,38 @@ class CAR(Platforms):
     [HyundaiCarDocs("Genesis GV80 2023", "All", car_parts=CarParts.common([CarHarness.hyundai_m]))],
     CarSpecs(wheelbase=2.95, steerRatio=14.14),
     flags=HyundaiFlags.CANFD_RADAR_SCC,
+  )
+  # KOVA kova_carrotcarsimpl_1207 (janpoo 2026-12-07 12:08, 12:59): Hyundai/Kia platforms carrot (ajouatom/openpilot carrot-wip
+  # abbe9fa5, opendbc_repo/opendbc/car/hyundai/values.py:209, 428, 368, 324, 520) has with firmware rows and kova did not.
+  # Docs, specs and flags as carrot has them, except: no mass (kova's CarSpecs has no such field), no static HYBRID on the
+  # Kona Hybrid (kova sets HYBRID from 0xFA on the E-CAN; test_hybrid_ev_flags), no static CAMERA_SCC on the Sonata 2024
+  # (carrot's CAMERA_SCC is its CAN-FD camera SCC bit; kova sets CANFD_CAMERA_SCC from the messages; test_can_features),
+  # Azera docs years "2023-24" (test_docs year format). Steering and longitudinal follow the messages, as on every CAN-FD
+  # car. No drive of these cars has been seen.
+  # KOVA: carrot에만 있던 현대·기아 차(FW 있는 토크 조향 5종). 문서·제원·flags는 carrot 그대로 — 질량 칸 없음, 정적 HYBRID·
+  # CAMERA_SCC는 빼고 메시지로 정함, 그랜저 문서 연식 '2023-24'. 조향·종방향은 다른 CAN-FD 차처럼 메시지로. 주행 기록 없음.
+  HYUNDAI_AZERA_7TH_GEN = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Hyundai Azera 2023-24", "All", car_parts=CarParts.common([CarHarness.hyundai_a]))],
+    CarSpecs(wheelbase=2.895, steerRatio=16.5),
+  )
+  HYUNDAI_IONIQ_5_N = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Hyundai Ioniq 5 N (with HDA II) 2024", "Highway Driving Assist II", car_parts=CarParts.common([CarHarness.hyundai_m]))],
+    CarSpecs(wheelbase=3.00, steerRatio=12.54),
+    flags=HyundaiFlags.EV,
+  )
+  HYUNDAI_SONATA_2024 = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Hyundai Sonata 2024-25", "All", car_parts=CarParts.common([CarHarness.hyundai_a]))],
+    CarSpecs(wheelbase=2.84, steerRatio=12.81),
+  )
+  HYUNDAI_KONA_HEV_2ND_GEN = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Hyundai Kona Hybrid 2024", car_parts=CarParts.common([CarHarness.hyundai_l]))],
+    CarSpecs(wheelbase=2.66, steerRatio=13.6, tireStiffnessFactor=0.385),
+  )
+  KIA_K5_DL3_24_HEV = HyundaiCanFDPlatformConfig(
+    [
+      HyundaiCarDocs("Kia K5 Hybrid 2024", "Highway Driving Assist II", car_parts=CarParts.common([CarHarness.hyundai_k])),
+    ],
+    CarSpecs(wheelbase=2.85, steerRatio=13.27, tireStiffnessFactor=0.5),
   )
 
 
@@ -713,6 +939,9 @@ HYUNDAI_ECU_MANUFACTURING_DATE = bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER
 
 HYUNDAI_VERSION_RESPONSE = bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER + 0x40])
 
+HYUNDAI_FW_QUERY_ECUS = [Ecu.eps, Ecu.abs, Ecu.fwdRadar, Ecu.fwdCamera, Ecu.parkingAdas,
+                         Ecu.transmission, Ecu.combinationMeter, Ecu.adas, Ecu.hvac, Ecu.cornerRadar]
+
 # Regex patterns for parsing platform code, FW date, and part number from FW versions
 PLATFORM_CODE_FW_PATTERN = re.compile(b'((?<=' + HYUNDAI_VERSION_REQUEST_LONG[1:] +
                                       b')[A-Z]{2}[A-Za-z0-9]{0,2})')
@@ -741,6 +970,7 @@ FW_QUERY_CONFIG = FwQueryConfig(
     Request(
       [HYUNDAI_VERSION_REQUEST_LONG],
       [HYUNDAI_VERSION_RESPONSE],
+      whitelist_ecus=HYUNDAI_FW_QUERY_ECUS,
     ),
 
     # CAN & CAN-FD queries (from camera)
@@ -753,6 +983,23 @@ FW_QUERY_CONFIG = FwQueryConfig(
       [HYUNDAI_VERSION_REQUEST_LONG],
       [HYUNDAI_VERSION_RESPONSE],
       bus=1,
+      obd_multiplexing=False,
+    ),
+    # Direct harness buses for single-panda CAN-FD installations. Limit these
+    # read-only DID queries to the ECUs used by the typed steering capability.
+    # No diagnostic-session change, communication-control, or write is sent.
+    Request(
+      [HYUNDAI_VERSION_REQUEST_LONG],
+      [HYUNDAI_VERSION_RESPONSE],
+      whitelist_ecus=[Ecu.fwdRadar],
+      bus=0,
+      obd_multiplexing=False,
+    ),
+    Request(
+      [HYUNDAI_VERSION_REQUEST_LONG],
+      [HYUNDAI_VERSION_RESPONSE],
+      whitelist_ecus=[Ecu.fwdCamera, Ecu.adas],
+      bus=2,
       obd_multiplexing=False,
     ),
 
@@ -788,7 +1035,6 @@ FW_QUERY_CONFIG = FwQueryConfig(
               CAR.KIA_CEED, CAR.KIA_SELTOS],
   },
   extra_ecus=[
-    (Ecu.adas, 0x730, None),              # ADAS Driving ECU on platforms with LKA steering
     (Ecu.parkingAdas, 0x7b1, None),       # ADAS Parking ECU (may exist on all platforms)
     (Ecu.hvac, 0x7b3, None),              # HVAC Control Assembly
     (Ecu.cornerRadar, 0x7b7, None),

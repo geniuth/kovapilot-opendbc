@@ -104,7 +104,7 @@ class CarControllerParams:
       self.LDW_STEP = 10                  # LDW_02 message frequency 10Hz
       self.ACC_HUD_STEP = 6
       self.KLR_01_STEP = 6                # KLR_01 message frequency 17Hz
-      self.STEER_DRIVER_ALLOWANCE = 100   # Driver torque 1.0 Nm, begin steering reduction from MAX
+      self.STEER_DRIVER_ALLOWANCE = 60    # KOVA VW MEB: Driver torque 0.6 Nm, begin steering reduction from MAX (carrot, ID.4)
       self.STEER_DRIVER_MAX = 300         # Driver torque 3.0 Nm, stop steering reduction at MIN
       self.STEERING_POWER_MAX = 50        # HCA_03 maximum steering power, percentage
       self.STEERING_POWER_MIN = 4         # HCA_03 minimum steering power, percentage
@@ -115,7 +115,13 @@ class CarControllerParams:
 
       # Longitudinal constants
       self.ACCEL_INACTIVE = 3.01  # m/s^2
+      self.ACCEL_OVERRIDE = 0.0   # KOVA VW MEB: m/s^2, the car expects a neutral (not inactive) accel while the driver overrides
       self.JERK_LIMIT = 4.0  # m/s^3
+
+      # KOVA VW MEB (carrot, infiniteCable2) hold release, see mebcan.MebLongStateMachine
+      self.HOLD_RELEASE_MAX_STEPS = 100           # sustain ACC_Anfahren up to ~2 s (ACC_CONTROL_STEP frames)
+      self.HOLD_RELEASE_DONE_SPEED = 0.3          # m/s, above this the car has actually launched
+      self.HOLD_RELEASE_SPEED = 5 * CV.KPH_TO_MS  # m/s, leave a hold through LOESEN_UEBER_RAMPE below this speed
 
       self.shifter_values = can_define.dv["Getriebe_11"]["GE_Fahrstufe"]
       self.hca_status_values = can_define.dv["QFK_01"]["LatCon_HCA_Status"]
@@ -215,6 +221,7 @@ class WMI(StrEnum):
 class VolkswagenSafetyFlags(IntFlag):
   LONG_CONTROL = 1
   MEB_ALT_CRC = 2
+  MEB_STOCK_EA = 4  # KOVA VW MEB (carrot): STOCK_EA_PRESENT, panda allows the EA_02 relay
 
 
 class VolkswagenFlags(IntFlag):
@@ -224,6 +231,7 @@ class VolkswagenFlags(IntFlag):
   ALT_GEAR = 32
   STOCK_KLR_PRESENT = 64
   HAS_BSM = 256  # blind spot monitoring
+  STOCK_EA_PRESENT = 512  # KOVA VW MEB (carrot): Emergency Assist HUD EA_01/EA_02 from the camera side, relayed
 
   # Static flags
   PQ = 2

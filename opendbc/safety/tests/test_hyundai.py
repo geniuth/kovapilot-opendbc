@@ -6,9 +6,11 @@ from opendbc.car.hyundai.values import HyundaiSafetyFlags
 from opendbc.car.structs import CarParams
 import opendbc.safety.tests.common as common
 import opendbc.safety.tests.hyundai_common as hyundai_common
+from opendbc.safety.tests.hyundai_common import HyundaiAlwaysOnLateralBase, HyundaiButtonBase
 
 
-class TestHyundaiSafety(hyundai_common.HyundaiButtonBase, common.CarSafetyTest, common.DriverTorqueSteeringSafetyTest, common.SteerRequestCutSafetyTest):
+class TestHyundaiSafety(HyundaiButtonBase, HyundaiAlwaysOnLateralBase, common.CarSafetyTest, common.DriverTorqueSteeringSafetyTest,
+                       common.SteerRequestCutSafetyTest):
   DBC = "hyundai_can_generated"
   SAFETY_MODEL = CarParams.SafetyModel.hyundai
 
@@ -32,6 +34,13 @@ class TestHyundaiSafety(hyundai_common.HyundaiButtonBase, common.CarSafetyTest, 
     values = {"CF_Clu_CruiseSwState": buttons, "CF_Clu_CruiseSwMain": main_button}
     return self.packer.make_can_msg_safety("CLU11", bus, values)
 
+  def _stale_counter_msg(self):
+    return self.packer.make_can_msg_safety("CLU11", 0, {"CF_Clu_AliveCnt1": 0})
+
+  def _lateral_cmd_allowed(self):
+    self._set_prev_torque(0)
+    return self._tx(self._torque_cmd_msg(self.MAX_RATE_UP))
+
   def _user_gas_msg(self, gas):
     values = {"CF_Ems_AclAct": gas}
     return self.packer.make_can_msg_safety("EMS16", 0, values)
@@ -40,9 +49,11 @@ class TestHyundaiSafety(hyundai_common.HyundaiButtonBase, common.CarSafetyTest, 
     values = {"DriverOverride": 2 if brake else random.choice((0, 1, 3))}
     return self.packer.make_can_msg_safety("TCS13", 0, values)
 
-  def _speed_msg(self, speed):
+  # KOVA kova_up10_1215: our wheels= argument kept, its default is comma 1.0's two wheels (the safety reads FL and RR only;
+  # comma test_vehicle_moving_bits checks every signal this frame writes). KOVA: 기본 바퀴 = 순정 둘.
+  def _speed_msg(self, speed, wheels=("FL", "RR")):
     # safety doesn't scale, so undo the scaling. It only reads two wheels
-    values = {"WHL_SPD_%s" % s: speed * 0.03125 for s in ("FL", "RR")}
+    values = {"WHL_SPD_%s" % s: speed * 0.03125 for s in wheels}
     return self.packer.make_can_msg_safety("WHL_SPD11", 0, values)
 
   def _pcm_status_msg(self, enable):

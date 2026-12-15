@@ -225,9 +225,84 @@ struct CarState {
   # blindspot sensors
   leftBlindspot @33 :Bool;  # Is there something blocking the left lane change
   rightBlindspot @34 :Bool; # Is there something blocking the right lane change
+  blindspotFresh @62 :Bool; # KOVA: the blindspot frame arrived recently (false: no BSM or its frame stopped, values are stale)
+  pcmCruiseGap @63 :UInt8; # KOVA: the car's own cruise gap level from the stock SCC frame (1 = closest), 0 = unknown or stock SCC off
+  # KOVA kova_teslagapimpl_1211 (janpoo 12/11 21:56:37 'A'): a Tesla with vehicle CAN (Gen2, bus 1) reports its steering wheel
+  # follow distance setting here (0x3F8), steps 1-7 (1 = closest), 0 before the first frame
+  # KOVA kova_teslagapimpl_1211: 테슬라(Gen2·버스 1)는 핸들 버튼 차간 거리 단(0x3F8) 1~7, 첫 장 전 0
+  sideCells @64 :SideCells; # KOVA: the stock camera's surrounding-vehicle cells (CAN-FD CCNC_0x162), read only, see SideCells
+  # KOVA: TX frames panda rejected that were copies of stock frames (Hyundai CAN-FD angle steering: towards the car LFA 0x12A,
+  # CCNC_0x161, navigation 0x4A3; towards the camera the MDPS mirror 0xEA, CRUISE_BUTTONS 0x1CF, navigation 0x4A3; with
+  # CarParams.kovaFlags SPAS_BLINKER the turn signal frames SPAS1 0x165 / SPAS2 0x16A towards the car), counted
+  # since the interface started. panda drops such a copy by design when its stock frame was
+  # already forwarded; pandaStates.safetyTxBlocked counts them together with the steering frames.
+  copyTxRejected @65 :UInt32;
+  # KOVA: the driver's turn signal stalk (Hyundai CAN-FD BLINKER_STALKS 0x3C1 LEFT_BLINKER / RIGHT_BLINKER on the car bus,
+  # also set for a one-touch tap), read on cars with CarParams.kovaFlags SPAS_BLINKER. blinkerStalkFresh: a frame arrived within
+  # 0.5 s (false: no stalk frame, the stalk values are unknown). Unlike leftBlinker / rightBlinker (the lamps) this is the
+  # driver's own hand on the stalk, also while openpilot lights the lamp (steering.auto_blinker).
+  leftBlinkerStalk @66 :Bool;
+  rightBlinkerStalk @67 :Bool;
+  blinkerStalkFresh @68 :Bool;
+  # KOVA kova_hillhold_fix_1201: the car rolls backward (Hyundai CAN-FD WHEEL_SPEEDS 0xA0 MOVING_BACKWARD / MOVING_BACKWARD2
+  # set and neither forward bit; vEgo / vEgoRaw stay unsigned). Read on CAN-FD angle steering cars only, false otherwise.
+  kovaRollingBackward @69 :Bool;
+  # KOVA kova_holdrel_1202: the accelerator pedal depth [0.0, 1.0] for the standstill hold release (kovapilot
+  # standstill_hold.py, janpoo 12/02 14:40 decision 1 B): Hyundai CAN-FD EV ACCELERATOR_PEDAL / 255, 0 where it is not read
+  # (the old gas field is deprecated upstream and stays unused).
+  kovaGasDepth @70 :Float32;
+
+  trailerState @71 :TrailerState;
+
+  enum TrailerState {
+    unknown @0;
+    disconnected @1;
+    connected @2;
+    staleConnected @3; # attachment was observed and disconnection has not been confirmed
+  }
+
+  # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 18:44:20 '3.A', '자동 차선 변경과 동작 충돌이 되지 않게'): openpilot steering
+  # pauses for the driver - the Tesla Model Y HW4.5 (Gen2 layout, panda TeslaSafetyFlags.GEN2_STEER_PAUSE) from a hard steering
+  # override (hands-on level 3, above 5 Nm) until hands-on < 3, EAC_AVAILABLE and |torque| < 0.5 Nm held 1.0 s (opendbc
+  # car/tesla/carstate.py update_gen2_steer_pause), whether openpilot steers or not. selfdrived shows the alert after 3 s of it
+  # while openpilot steers and modeld's lane change reads it (kovapilot AutoLaneChange). False on every other car.
+  # KOVA kova_teslasoftovimpl_1211: 핸들 쉼(테슬라 HW4.5) — 화면 글(3초 넘음)·차선 변경이 읽음, 다른 차는 늘 거짓.
+  kovaSteerPause @72 :Bool;
+  # KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 22:02:10 '크루즈와 조향이 모두 켜져있는 상태에서 핸들 버튼을 눌렀다면 같이
+  # 해제'): the driver ended the stock cruise with the right scroll wheel in this update - the Tesla Model Y HW4.5 (Gen2 with vehicle CAN):
+  # a real press while TACC was engaged and TACC off within 0.6 s of it (opendbc car/tesla/carstate.py update_gen2_wheel). Always-on
+  # lateral ends with it (kovapilot AlwaysLateralRuntime) and the automatic cruise waits for Park. False on every other car.
+  # KOVA kova_teslaautocruiseimpl_1211: 휠로 TACC 끔(테슬라 HW4.5) — 항시 조향도 같이 끔·자동 크루즈 P 까지 잠금, 다른 차는 늘 거짓.
+  kovaWheelCancel @73 :Bool;
 
   fuelGauge @41 :Float32; # battery or fuel tank level from [0.0, 1.0]
   charging @43 :Bool;
+
+  # KOVA: the stock camera's surrounding-vehicle cells (CAN-FD CCNC_0x162, camera bus, 20 Hz) and the stock HDA state
+  # they depend on (CCNC_0x161 HDA_ICON). Filled only on cars with the Hyundai KOVA flag CANFD_SIDE_CELLS (kovaFlags; CCNC_0x162 with
+  # 32 bytes on the camera bus in the fingerprint); all false / 0 otherwise. IONIQ 9 rlogs 2026-11-27/28: the camera
+  # fills the cells only while its own HDA is on (HDA_ICON >= 1); the rear distance stops at 25.0 m and has no speed.
+  struct SideCells {
+    available @0 :Bool;  # the car sends the cells (flag); the values below are decoded
+    fresh @1 :Bool;      # CCNC_0x161 and CCNC_0x162 both arrived within 0.2 s
+    hdaIcon @2 :UInt8;   # CCNC_0x161 HDA_ICON: 0 hidden (stock HDA off), 1 gray, 2 green, 3 white, 5 cyan
+    leftFront @3 :SideCell;
+    rightFront @4 :SideCell;
+    leftRear @5 :SideCell;
+    rightRear @6 :SideCell;
+    # KOVA: the road class the car's navigation sends (NAV_0x4A3 LINK_CLASS on the car bus, before any copy to the
+    # camera): navLinkClass is valid while a frame arrived within 1 s. 1 is a controlled-access road, where the stock
+    # HDA and the cells are on by themselves; on other roads the camera fills the cells only for a highway copy.
+    navValid @7 :Bool;
+    navLinkClass @8 :UInt8;
+  }
+
+  struct SideCell {
+    status @0 :UInt8;     # the raw stock status
+    detected @1 :Bool;    # status 1: a vehicle in the cell
+    distance @2 :Float32; # m as the stock camera reports it (rear cells end at 25.0 m)
+    lateral @3 :Float32;  # m, raw
+  }
 
   struct WheelSpeeds {
     # optional wheel speeds
@@ -352,6 +427,38 @@ struct CarControl {
   # Blinker controls
   leftBlinker @15: Bool;
   rightBlinker @16: Bool;
+  # KOVA: openpilot lights the car's turn signal on that side (steering.auto_blinker: navigation turn or fork, or an
+  # openpilot lane change). Hyundai CAN-FD with CarParams.kovaFlags SPAS_BLINKER and the panda flag only; leftBlinker /
+  # rightBlinker above keep their stock meaning.
+  kovaLeftTurnSignal @19: Bool;
+  kovaRightTurnSignal @20: Bool;
+  # KOVA kova_hillhold_fix_1201: openpilot holds the standing car (Hyundai CAN-FD angle steering with openpilot
+  # longitudinal: SCC_CONTROL StopReq with a deceleration, opendbc/car/hyundai/standstill_hold.py), also while openpilot
+  # cruise is off or in standby; it does not engage cruise. kovapilot decides when (kovapilot/longitudinal/standstill_hold.py),
+  # panda accepts it only while the car stands or rolls slowly and never with an acceleration above 0.
+  kovaStandstillHold @21: Bool;
+  # KOVA kova_stopaeb2_1206 (janpoo 12/05 23:49:19, E1): openpilot longitudinal brakes for a standing or slow lead that the stock
+  # camera SCC object and the driving model both see and that needs 2.5 m/s^2 or more to stop 2 m before it
+  # (longitudinalPlan.kovaStoppedLeadBrake with longActive, kovapilot/longitudinal/stopped_scc_lead.py). Hyundai CAN-FD sends
+  # the SCC request down at jerk 10 (0.2 m/s^2 a frame) with JerkLowerLimit 10 while it is set; nothing else changes.
+  kovaStoppedLeadBrake @22: Bool;
+  # KOVA kova_lfabtn_1208 (janpoo 12/08 17:40·18:03 A): always-on lateral is engaged now (selfdriveState.alwaysOnLateralEngaged, also while it pauses).
+  # With CarParams.kovaFlags ALWAYS_ON_LATERAL_LFA_ONLY the car controller treats the panda flag ALWAYS_ON_LATERAL as always-on lateral
+  # only while this is set (the LFA button turned it on); otherwise the flag alone means it, as before.
+  # KOVA kova_lfabtn_1208: 항시 조향이 지금 켜져 있음(쉼 포함). LFA 로만 켜는 차(설정 끔)는 판다 비트가 있어도 이 칸일 때만 항시 조향으로 봄.
+  kovaAlwaysOnLateralEngaged @23: Bool;
+  # KOVA kova_adrvhold2_1209 (janpoo 12/09 23:24 ㉠A·㉡A·㉢A): the turn signal of kovaLeftTurnSignal /
+  # kovaRightTurnSignal is the driver's (the one-touch hold or its lane change, labs steering.driver_blinker_adrv_hold): with the
+  # panda flag CANFD_ADRV_BLINK_HOLD the car controller holds it by the camera ADRV_0x1ea byte 3 bits 5-6 instead of SPAS.
+  # KOVA kova_adrvhold2_1209: 그 깜빡이가 운전자 것(원터치 유지·그 차선 변경) — 판다 비트가 있으면 SPAS 대신 0x1EA 유지 비트로.
+  kovaTurnSignalHold @24: Bool;
+  # KOVA kova_teslasoftovimpl_1211 4차 (janpoo 12/11 20:09:26 'A', 글 1580904340313481348): openpilot does not take the wheel back after
+  # the driver ended a lane change against it during the Tesla steering pause, until the model ends that lane change
+  # (modelV2.meta.kovaSteerHold, with latActive; kovapilot AutoLaneChange). On the Tesla Gen2 layout with GEN2_STEER_PAUSE the car
+  # controller steers as in the pause (DAS_steeringControl NONE, the slow take back after it) and carState.kovaSteerPause stays
+  # true; every other car ignores it.
+  # KOVA kova_teslasoftovimpl_1211 4차: 붙듦 — ② 로 차선 변경을 끝낸 뒤 모델이 끝낼 때까지 다시 안 잡음, 테슬라 Gen2 쉼 비트 차만 봄.
+  kovaSteerHold @25: Bool;
 
   orientationNED @13 :List(Float32);
   angularVelocity @14 :List(Float32);
@@ -408,6 +515,35 @@ struct CarControl {
     rightLaneDepart @8: Bool;
     leftLaneDepart @9: Bool;
     leadDistanceBars @10: Int8;  # 1-3: 1 is closest, 3 is farthest. some ports may utilize 2-4 bars instead
+    navigationActive @11: Bool;  # KOVA: navigation info is being received (car navigation or a navigation app)
+    # KOVA: the driving model sees the left / right lane line (modelV2.laneLineProbs, kovapilot/hud/lane_display.py)
+    leftLaneLineSeen @12: Bool;
+    rightLaneLineSeen @13: Bool;
+    # KOVA: a lane change to that side would be allowed now (lane change mode and side-lane checks, modelV2.meta)
+    leftLaneChangeAvailable @14: Bool;
+    rightLaneChangeAvailable @15: Bool;
+    # KOVA: the driver turned the steering off with the LFA button (kovapilot always-on lateral, also with cruise engaged):
+    # the cluster LFA icon is hidden and the camera LFA follows, until the driver presses LFA again
+    lateralOff @16: Bool;
+    # KOVA kova_lanemode2_1202: the lane centering acts (kovapilot/lateral/lane_centering.py CenteringIcon: more than 1 s on,
+    # more than 1 s off): the cluster LKA icon green instead of gray while openpilot steers (Hyundai CAN-FD CCNC_0x161)
+    laneCentering @17: Bool;
+    # KOVA kova_lcdisplay_1205 (janpoo 12/05 15:52 '1. B', 16:13): the cluster lane change display while openpilot steers
+    # (carControl.latActive), decided once in kovapilot/hud/lane_change_display.py, KovaLink gets the same values
+    # (clusterLaneChange): the arrow on the side of the driver's turn signal (carState.left/rightBlinker, both with the hazard
+    # lights) and the target lane of a started lane change (laneChangeStarting, its laneChangeDirection only); all false
+    # without openpilot steering (Hyundai CAN-FD CCNC_0x161 LCA_LEFT/RIGHT_ARROW and LANE_LEFT/RIGHT)
+    leftLaneChangeArrow @18: Bool;
+    rightLaneChangeArrow @19: Bool;
+    leftLaneChangeTarget @20: Bool;
+    rightLaneChangeTarget @21: Bool;
+    # KOVA VW MEB cluster (carrotpilot port, ACC_19): filled by controlsd only on VW MEB (kovapilot/hud/vw_meb_cluster.py)
+    leadDistance @22: Float32;  # m, radarState leadOne.dRel while it has a lead, else 0 -> ACC_19 Lead_Distance
+    naviSpeedLimit @23: Int16;  # kph, speed camera / section limit openpilot slows for (0 none) -> ACC_Tempolimit + event 4
+    # 0 none, 1 curve, 2 intersection turn, 3 fork / exit, 4 roundabout, 5 bottleneck, 8 following the road speed limit
+    naviEventType @24: Int16;
+    naviEventSpeed @25: Int16;  # kph target of the event (curve: sign is the direction, + right, - left) -> ACC_Event_Wunschgeschw
+    leadLimiting @26: Bool;     # the lead sets the speed (plan source is a lead): the lead highlight goes before the km/h icon
 
     # not used with the dash, TODO: separate structs for dash UI and device UI
     audibleAlert @5: AudibleAlert;
@@ -477,6 +613,18 @@ struct CarParams {
   steerAtStandstill @77 :Bool;  # is steering available at standstill? just check if it faults
   safetyConfigs @62 :List(SafetyConfig);
   alternativeExperience @65 :Int16;      # panda flag for features like no disengage on gas
+  # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): no longer set, now kovaFlags HyundaiKovaFlags.SPAS_BLINKER
+  # (the car takes a turn signal in the parking ECU's SPAS frames). KOVA kova_adrvonly2_1210: 더는 안 씀 — kovaFlags 로 옮김.
+  kovaSpasBlinkerDEPRECATED @78 :Bool;
+  # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): no longer set, now kovaFlags KovaFlags.ALWAYS_ON_LATERAL_LFA_ONLY
+  # (always-on lateral setting off on an LFA button car). KOVA kova_adrvonly2_1210: 더는 안 씀 — kovaFlags 로 옮김.
+  kovaAlwaysOnLateralLfaOnlyDEPRECATED @79 :Bool;
+  # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the KOVA car flags, so flags above keeps
+  # only the stock brand flags (commaai/opendbc): brand flags from the lowest bit up (HyundaiKovaFlags, TeslaKovaFlags in the
+  # brand values.py, meaningful with that brand only) and brand-independent ones from the highest bit down (KovaFlags,
+  # opendbc/car/kova_flags.py). The panda safety param bits stay in safetyConfigs.
+  # KOVA kova_adrvonly2_1210: 우리 차 표시칸 — 순정 flags 칸엔 순정 표시만. 브랜드 묶음은 아래 비트부터, 브랜드 공통은 맨 위 비트부터.
+  kovaFlags @80 :UInt32;
 
   # Car docs fields, not used for control
   maxLateralAccel @68 :Float32;
