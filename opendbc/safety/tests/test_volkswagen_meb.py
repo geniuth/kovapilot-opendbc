@@ -23,6 +23,7 @@ ACC_OVERRIDE = 4
 MSG_ACC_18     = 0x14D
 MSG_KLR_01     = 0x25D
 MSG_TA_01      = 0x26B
+MSG_EA_02      = 0x1F0  # KOVA VW MEB
 MSG_ACC_19     = 0x300
 MSG_HCA_03     = 0x303
 MSG_LDW_02     = 0x397
@@ -367,6 +368,23 @@ class TestVolkswagenMebGen2Safety(TestVolkswagenMebSafety):
   DBC = "vw_meb_2024_generated"
 
   SAFETY_PARAM = VolkswagenSafetyFlags.MEB_ALT_CRC
+
+
+# KOVA VW MEB (carrot): the EA_02 relay is a TX message only with STOCK_EA_PRESENT
+class TestVolkswagenMebStockEaSafety(TestVolkswagenMebSafety):
+  SAFETY_PARAM = VolkswagenSafetyFlags.MEB_STOCK_EA
+
+  TX_MSGS = TestVolkswagenMebSafety.TX_MSGS + [[MSG_EA_02, 0]]
+  FWD_BLACKLISTED_ADDRS = {0: [MSG_KLR_01],
+                           2: [MSG_HCA_03, MSG_LDW_02, MSG_ACC_19, MSG_ACC_18, MSG_TA_01, MSG_EA_02]}
+  RELAY_MALFUNCTION_ADDRS = {0: (MSG_HCA_03, MSG_LDW_02, MSG_ACC_19, MSG_ACC_18, MSG_TA_01, MSG_EA_02),
+                             2: (MSG_KLR_01,)}
+
+
+class TestVolkswagenMebGen2StockEaSafety(TestVolkswagenMebStockEaSafety):
+  DBC = "vw_meb_2024_generated"
+
+  SAFETY_PARAM = VolkswagenSafetyFlags.MEB_ALT_CRC | VolkswagenSafetyFlags.MEB_STOCK_EA
 
 
 # ZAS_Kl_15=1
