@@ -288,20 +288,23 @@ def create_acc_hud_control(packer, bus, acc_status, set_speed, lead_visible, dis
   return packer.make_can_msg("ACC_19", bus, values)
 
 
+EA_TEXT_HIDDEN_STATES = (0, 1)  # KOVA VW MEB: EA_01.EA_Funktionsstatus EA_INIT, EA_OFF
+
 EA_02_RELAYED = ("COUNTER", "EA_Texte", "ACF_Lampe_Hands_Off", "EA_Infotainment_Anf", "EA_Tueren_Anf", "EA_Innenraumlicht_Anf",
                  "zFAS_Warnblinken", "STP_Primaeranz", "EA_Bremslichtblinken", "EA_Blinken", "EA_Unknown")
 
 
 def create_blinker_control(packer, bus, ea_hud_stock_values, ea_control_stock_values, left_blinker, right_blinker, hide_error):
   """Relay the Emergency Assist HUD (EA_02, carrot MEB / infiniteCable2): the stock frame as it is, with openpilot's turn
-  signal while the stock one is off, and without the EA error text while openpilot steers and EA is not intervening."""
+  signal while the stock one is off, and without the EA init/off text while openpilot steers (a fault or an intervention keeps its text)."""
   values = {s: ea_hud_stock_values[s] for s in EA_02_RELAYED if s in ea_hud_stock_values}
 
   if ea_hud_stock_values["EA_Blinken"] == 0:
     values["EA_Blinken"] = 1 if left_blinker else (2 if right_blinker else 0)
 
-  # KOVA VW MEB: EA_Funktionsstatus 0/1/7/8: off, init, errors; 3-6 is an active intervention, its text always stays
-  if hide_error and ea_control_stock_values.get("EA_Funktionsstatus", 0) in (0, 1, 7, 8):
+  # KOVA VW MEB: only EA_Funktionsstatus 0 EA_INIT / 1 EA_OFF is hidden while openpilot steers. 7/8 (reversible /
+  # irreversible fault) and 3-6 (active intervention) keep the stock text, so a real EA fault always reaches the driver.
+  if hide_error and ea_control_stock_values.get("EA_Funktionsstatus", 0) in EA_TEXT_HIDDEN_STATES:
     values["EA_Texte"] = 0
     if "EA_Unknown" in values:
       values["EA_Unknown"] = 1
