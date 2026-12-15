@@ -54,9 +54,9 @@ class CarInterface(CarInterfaceBase):
       ret.steerControlType = structs.CarParams.SteerControlType.curvature
       ret.steerAtStandstill = True
 
-      # carrot MEB (infiniteCable2): open loop, the desired curvature passes through (no feedback on the measured curvature)
+      # KOVA VW MEB (carrot, infiniteCable2): open loop, the desired curvature passes through (no feedback on the measured curvature)
       ret.lateralTuning.init('pid')
-      ret.lateralTuning.pid.kpBP = [0.]
+      ret.lateralTuning.pid.kpBP = [0.]  # KOVA VW MEB
       ret.lateralTuning.pid.kpV = [0.]
       ret.lateralTuning.pid.kiBP = [0.]
       ret.lateralTuning.pid.kiV = [0.]
@@ -75,7 +75,7 @@ class CarInterface(CarInterfaceBase):
         ret.flags |= VolkswagenFlags.STOCK_KLR_PRESENT.value
       if 0x3DC in fingerprint[0]:  # Gateway_73
         ret.flags |= VolkswagenFlags.ALT_GEAR.value
-      if all(msg in fingerprint[2] for msg in (0x1A4, 0x1F0)):  # EA_01, EA_02
+      if all(msg in fingerprint[2] for msg in (0x1A4, 0x1F0)):  # KOVA VW MEB: EA_01, EA_02
         ret.flags |= VolkswagenFlags.STOCK_EA_PRESENT.value
 
       # only allow gateway harness to escalate Emergency Assist
@@ -142,7 +142,7 @@ class CarInterface(CarInterfaceBase):
     ret.autoResumeSng = ret.minEnableSpeed == -1
 
     if ret.flags & VolkswagenFlags.MEB:
-      # carrot MEB longitudinal tuning (infiniteCable2, ID.4): actuator delay and the delay of the MEB_Distance_01 tracks,
+      # KOVA VW MEB (carrot) longitudinal tuning (infiniteCable2, ID.4): actuator delay and the delay of the MEB_Distance_01 tracks,
       # without it the radar lead position/speed lag and cause early braking and an unstable lead
       ret.longitudinalActuatorDelay = 0.5
       ret.radarDelay = 0.8

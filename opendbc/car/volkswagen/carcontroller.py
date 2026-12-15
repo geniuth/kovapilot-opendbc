@@ -5,7 +5,7 @@ from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.volkswagen import mebcan, mlbcan, mqbcan, pqcan
-from opendbc.car.volkswagen.mebutils import MebClusterEvents
+from opendbc.car.volkswagen.mebutils import MebClusterEvents  # KOVA VW MEB
 from opendbc.car.volkswagen.values import CanBus, CarControllerParams, VolkswagenFlags
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
@@ -44,7 +44,7 @@ class CarController(CarControllerBase):
 
     if CP.flags & VolkswagenFlags.MEB:
       self.meb_long_state = mebcan.MebLongStateMachine(self.CP, self.CCP)
-      self.meb_cluster_events = MebClusterEvents()
+      self.meb_cluster_events = MebClusterEvents()  # KOVA VW MEB
 
     if CP.flags & VolkswagenFlags.PQ:
       self.CCS = pqcan
@@ -60,7 +60,7 @@ class CarController(CarControllerBase):
     self.lead_distance_bars_last = None
     self.distance_bar_frame = 0
     self.gra_acc_counter_last = None
-    self.ea_counter_last = None
+    self.ea_counter_last = None  # KOVA VW MEB
     self.hca_mitigation = HCAMitigation(self.CCP)
 
   def update(self, CC, CS, now_nanos):
@@ -80,7 +80,7 @@ class CarController(CarControllerBase):
 
         if CC.latActive:
           hca_enabled = True
-          # carrot MEB (infiniteCable2): the curvature openpilot asks for goes to the rack as it is, only rate/accel limited
+          # KOVA VW MEB (carrot, infiniteCable2): the curvature openpilot asks for goes to the rack as it is, only rate/accel limited
           apply_curvature = actuators.curvature
           apply_curvature = self.CCP.CURVATURE_LIMITS.apply_limits(apply_curvature, self.apply_curvature_last, CS.out.vEgoRaw, CS.curvature_meas,
                                                                    CC.latActive, self.CCP.STEER_STEP)
@@ -135,7 +135,7 @@ class CarController(CarControllerBase):
         can_sends.append(mebcan.create_capacitive_wheel_touch(self.packer_pt, self.CAN.cam, lat_active, CS.klr_stock_values))
         can_sends.append(mebcan.create_capacitive_wheel_touch(self.packer_pt, self.CAN.pt, lat_active, CS.klr_stock_values))
 
-    # Emergency Assist HUD relay (carrot MEB): every stock EA_02, with the same counter
+    # KOVA VW MEB (carrot): Emergency Assist HUD relay: every stock EA_02, with the same counter
     if self.CP.flags & VolkswagenFlags.MEB and self.CP.flags & VolkswagenFlags.STOCK_EA_PRESENT and len(CS.ea_hud_stock_values):
       if CS.ea_hud_stock_values["COUNTER"] != self.ea_counter_last:
         # the stock turn signal already flashing: no openpilot turn signal on top
@@ -151,7 +151,7 @@ class CarController(CarControllerBase):
       if self.frame % self.CCP.ACC_CONTROL_STEP == 0:
         if self.CP.flags & VolkswagenFlags.MEB:
           accel = float(np.clip(actuators.accel, self.CCP.ACCEL_MIN, self.CCP.ACCEL_MAX))
-          accel, acc_status, acc_hold_type, stopping, starting = self.meb_long_state.update(CS, CC, accel)
+          accel, acc_status, acc_hold_type, stopping, starting = self.meb_long_state.update(CS, CC, accel)  # KOVA VW MEB
           can_sends.extend(mebcan.create_acc_accel_control(self.packer_pt, self.CAN.pt, self.CP, self.CCP, CS.acc_type, CC.enabled,
                                                            accel, acc_status, acc_hold_type, stopping, starting,
                                                            CS.esp_hold_confirmation, CS.out.vEgoRaw * CV.MS_TO_KPH,
@@ -189,10 +189,10 @@ class CarController(CarControllerBase):
       if self.CP.flags & VolkswagenFlags.MEB:
         fcw_alert = hud_control.visualAlert == VisualAlert.fcw
         acc_hud_status = self.meb_long_state.acc_status
-        # carrot MEB cluster: the real lead distance and the desired gap on the selected bar, the bar selection always shown
+        # KOVA VW MEB (carrot) cluster: the real lead distance and the desired gap on the selected bar, the bar selection always shown
         lead_distance = 0.
         if hud_control.leadVisible and self.frame * DT_CTRL > 1.0:
-          # 10 bit x 0.2 m: clip under 204.6 m, a larger value wraps around
+          # KOVA VW MEB: 10 bit x 0.2 m: clip under 204.6 m, a larger value wraps around
           lead_distance = float(np.clip(hud_control.leadDistance, 8., 204.)) if hud_control.leadDistance > 0 else 8.
         desired_gap = max(8., CS.out.vEgo * 1.45)
         acc_event, speed_limit, event_speed_kph, status_icon = self.meb_cluster_events.update(hud_control, acc_hud_status,
