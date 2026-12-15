@@ -80,6 +80,56 @@ static void tesla_latch_rising_edge(bool now, bool *prev, bool *latched, bool en
   *prev = now;
 }
 
+// KOVA kova_teslaautocruiseimpl_1211 (janpoo 12/11 21:58:21 '1. A 2. A 3. A', 22:02:10, plan 22:05:50): automatic cruise step 1 on the Gen2 layout with
+// ALT_EXP_STOCK_AUTO_CRUISE (the host setting engagement.auto_cruise, stock TACC and openpilot longitudinal). The host may send the
+// right scroll wheel press 0x3C2 VCLEFT_switchStatus page 1 on the vehicle bus (bus 1, only in the Gen2 TX lists), only the frame
+// 29 65 00 00 00 00 31 00 (the press of the 12/10 and 12/11 logs, no counter or checksum), only while DI_cruiseState is STANDBY, the
+// brake is released, the accelerator is pressed or was released within TESLA_AUTO_CRUISE_GAS_US, and TESLA_AUTO_CRUISE_GAP_US after
+// the last one let through and after the last real driver press frame on bus 1. Controls are still allowed only when TACC turns on
+// (pcm_cruise_check). One safety mode runs at a time: its state is kept in Hyundai fields (declarations.h).
+// KOVA kova_teslaautocruiseimpl_1211: Gen2 + 자동 크루즈 비트(512)일 때만 버스 1 오른쪽 휠 누름 장 하나 — 바이트 그대로·TACC 대기(1)·브레이크 뗌·
+// KOVA kova_teslaautocruiseimpl_1211: 악셀 밟음 또는 뗀 지 0.5 s 안·앞 흉내·진짜 누름 뒤 1 s 넘음. 허락은 TACC 오름에서만(그대로). 칸은 현대 칸을 같이 씀.
+#define TESLA_AUTO_CRUISE_GAS_US 500000U
+#define TESLA_AUTO_CRUISE_GAP_US 1000000U
+
+static bool tesla_auto_cruise_enabled(void) {
+  return safety_setup.tesla_gen2_layout && ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_STOCK_AUTO_CRUISE) != 0U);
+}
+
+static bool tesla_auto_cruise_press_ok(const CANPacket_t *msg) {
+  const uint8_t press_frame[8] = {0x29U, 0x65U, 0x00U, 0x00U, 0x00U, 0x00U, 0x31U, 0x00U};
+  bool frame_ok = msg->bus == 1U;
+  for (uint32_t i = 0U; i < 8U; i++) {
+    if (msg->data[i] != press_frame[i]) {
+      frame_ok = false;
+    }
+  }
+  // hyundai_gas_*: the accelerator, hyundai_can_host_main_*: our last press, hyundai_can_driver_main_*: the real driver press
+  const bool gas_recent = safety.gas_pressed ||
+                          (safety.hyundai_gas_seen && (safety_get_ts_elapsed(safety_ts, safety.hyundai_gas_ts) < TESLA_AUTO_CRUISE_GAS_US));
+  const bool host_gap = !safety.hyundai_can_host_main_seen ||
+                        (safety_get_ts_elapsed(safety_ts, safety.hyundai_can_host_main_ts) >= TESLA_AUTO_CRUISE_GAP_US);
+  const bool driver_gap = !safety.hyundai_can_driver_main_seen ||
+                          (safety_get_ts_elapsed(safety_ts, safety.hyundai_can_driver_main_ts) >= TESLA_AUTO_CRUISE_GAP_US);
+  // hyundai_scc_main_on: DI_cruiseState STANDBY (tesla_rx_hook)
+  return tesla_auto_cruise_enabled() && frame_ok && safety.hyundai_scc_main_on && !safety.cruise_engaged_prev &&
+         !safety.brake_pressed && gas_recent && host_gap && driver_gap;
+}
+
+// KOVA kova_teslaautocruiseimpl_1211: the real driver right scroll wheel press on the vehicle bus (0x3C2 page 1, VCLEFT_swcRightPressed 2),
+// outside the RX checks (bus 1 is not needed to drive): the automatic cruise press waits TESLA_AUTO_CRUISE_GAP_US after it
+// KOVA kova_teslaautocruiseimpl_1211: 버스 1 진짜 오른쪽 휠 누름 장 시각(받기 검사 밖) — 흉내는 그 뒤 1 s 넘어서만
+static void tesla_rx_unchecked_hook(const CANPacket_t *msg) {
+  if (tesla_auto_cruise_enabled() && msg_matches(msg, 0x3C2U, 1U, 8U)) {
+    const bool page1 = (msg->data[0] & 0x03U) == 1U;               // VCLEFT_switchStatusIndex
+    const bool right_pressed = ((msg->data[1] >> 4) & 0x03U) == 2U;  // VCLEFT_swcRightPressed
+    if (page1 && right_pressed) {
+      safety.hyundai_can_driver_main_seen = true;
+      safety.hyundai_can_driver_main_ts = safety_ts;
+    }
+  }
+}
+
 static void tesla_rx_hook(const CANPacket_t *msg) {
   // Steering angle: (0.1 * val) - 819.2 in deg.
   if (msg_matches(msg, 0x370U, 0U)) {
@@ -102,6 +152,27 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
       const int torsion_bar_torque = from_offset(GET_BYTES_BE(msg, 2, 2) & 0x0FFFU, 2050);  // EPAS3S_torsionBarTorque, 0.01 Nm
       if (safety_max_limit_check(torsion_bar_torque, TESLA_GEN2_DISENGAGE_TORQUE, -TESLA_GEN2_DISENGAGE_TORQUE)) {
         safety.steering_disengage = true;
+      }
+
+      // KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): with param 8 the driver
+      // override (hands-on level 3, above 5 Nm) pauses steering instead of disengaging: controls_allowed, lateral_engaged and
+      // longitudinal stay, ANGLE_CONTROL is blocked (tx hook) until a frame with hands-on < 3, EAC_AVAILABLE and |torque| < 0.5 Nm.
+      // The fast override (EAC_INHIBITED with the high angle rate error) still disengages.
+      // KOVA kova_teslasoftovimpl_1211: param 8 이면 세게 잡음(손 감지 3·5 Nm) = 해제 대신 조향만 쉼 — 허락·항시 조향·종방향 그대로, 손 감지 < 3 ∧
+      // KOVA kova_teslasoftovimpl_1211: EAC_AVAILABLE ∧ 비틀림 < 0.5 Nm 장까지 ANGLE 막음(tx 훅) · 빠른 급조향(EAC 오류 9)은 그대로 해제
+      const uint16_t TESLA_FLAG_GEN2_STEER_PAUSE = 8;
+      if (GET_FLAG(safety_setup.current_safety_param, TESLA_FLAG_GEN2_STEER_PAUSE)) {
+        const int TESLA_GEN2_RESUME_TORQUE = 49;  // 0.01 Nm, |torque| < 0.5 Nm
+        const bool driver_override = (hands_on_level >= 3U) ||
+                                     safety_max_limit_check(torsion_bar_torque, TESLA_GEN2_DISENGAGE_TORQUE, -TESLA_GEN2_DISENGAGE_TORQUE);
+        if (driver_override) {
+          safety.tesla_steer_pause = true;
+        } else if ((eac_status == 1U) && !safety_max_limit_check(torsion_bar_torque, TESLA_GEN2_RESUME_TORQUE, -TESLA_GEN2_RESUME_TORQUE)) {
+          safety.tesla_steer_pause = false;  // EAC_AVAILABLE
+        } else {
+          // still paused, or not paused
+        }
+        safety.steering_disengage = (eac_status == 0U) && (eac_error_code == 9U);
       }
     }
 
@@ -133,6 +204,11 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
   // Gas pressed
   if (msg_matches(msg, 0x118U, 0U)) {
     safety.gas_pressed = (msg->data[4] != 0U);
+    // KOVA kova_teslaautocruiseimpl_1211: the last time the accelerator was seen pressed (automatic cruise) / 악셀 밟음 본 마지막 시각
+    if (safety.gas_pressed && tesla_auto_cruise_enabled()) {
+      safety.hyundai_gas_seen = true;
+      safety.hyundai_gas_ts = safety_ts;
+    }
   }
 
   // Brake pressed
@@ -160,6 +236,8 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
     cruise_engaged = cruise_engaged && !safety.tesla_autopark;
 
     pcm_cruise_check(cruise_engaged);
+    // KOVA kova_teslaautocruiseimpl_1211: DI_cruiseState STANDBY for the automatic cruise press (tx hook) / 자동 크루즈 누름용 TACC 대기(1)
+    safety.hyundai_scc_main_on = cruise_state == 1U;
   }
 
   if (msg_matches(msg, 0x155U, 0U)) {
@@ -271,6 +349,12 @@ static bool tesla_tx_hook(const CANPacket_t *msg) {
       // Don't allow any steering commands when stock LKAS is active
       violation = true;
     }
+
+    // KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): no ANGLE_CONTROL during the
+    // Gen2 steering pause (rx hook, param 8). KOVA kova_teslasoftovimpl_1211: Gen2 핸들 쉼 동안 ANGLE 막음(rx 훅, param 8)
+    if (safety.tesla_steer_pause && steer_control_enabled) {
+      violation = true;
+    }
   }
 
   // DAS_control: longitudinal control message
@@ -314,8 +398,22 @@ static bool tesla_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  // KOVA kova_teslaautocruiseimpl_1211: the automatic cruise right scroll wheel press, see tesla_auto_cruise_press_ok
+  // KOVA kova_teslaautocruiseimpl_1211: 자동 크루즈 휠 누름 — tesla_auto_cruise_press_ok
+  if (msg->addr == 0x3c2U) {
+    if (!tesla_auto_cruise_press_ok(msg)) {
+      violation = true;
+    }
+  }
+
   if (violation) {
     tx = false;
+  }
+
+  // KOVA kova_teslaautocruiseimpl_1211: the time of the press let through / 내보낸 흉내 시각
+  if (tx && (msg->addr == 0x3c2U)) {
+    safety.hyundai_can_host_main_seen = true;
+    safety.hyundai_can_host_main_ts = safety_ts;
   }
 
   // KOVA kova_teslasteer_1210 (janpoo 12/10 00:29 ①B·②A·③A·④A, 00:36 진행): for the Gen2 stock steering latch,
@@ -367,6 +465,22 @@ static safety_config tesla_init(uint16_t param) {
     {0x27D, 0, 3, .check_relay = true, .disable_static_blocking = true},  // APS_eacMonitor
   };
 
+  // KOVA kova_teslaautocruiseimpl_1211: the Gen2 layout also lists the automatic cruise wheel press on the vehicle bus (blocked
+  // by the tx hook without ALT_EXP_STOCK_AUTO_CRUISE; bus 1 has no relay: no relay check). KOVA: Gen2 는 버스 1 휠 누름도 목록에(tx 훅이 막음)
+  static const CanMsg TESLA_GEN2_TX_MSGS[] = {
+    {0x488, 0, 4, .check_relay = true, .disable_static_blocking = true},   // DAS_steeringControl
+    {0x2b9, 0, 8, .check_relay = false},                                   // DAS_control (for cancel)
+    {0x27D, 0, 3, .check_relay = true, .disable_static_blocking = true},   // APS_eacMonitor
+    {0x3C2, 1, 8, .check_relay = false},                                   // VCLEFT_switchStatus (automatic cruise press)
+  };
+
+  static const CanMsg TESLA_GEN2_LONG_TX_MSGS[] = {
+    {0x488, 0, 4, .check_relay = true, .disable_static_blocking = true},  // DAS_steeringControl
+    {0x2b9, 0, 8, .check_relay = true, .disable_static_blocking = true},  // DAS_control
+    {0x27D, 0, 3, .check_relay = true, .disable_static_blocking = true},  // APS_eacMonitor
+    {0x3C2, 1, 8, .check_relay = false},                                  // VCLEFT_switchStatus (automatic cruise press)
+  };
+
   // Gen2 bus layout: UI_warning (0x311) is not sent
   const uint16_t TESLA_FLAG_GEN2_LAYOUT = 4;
   const bool tesla_gen2_layout = GET_FLAG(param, TESLA_FLAG_GEN2_LAYOUT);
@@ -408,10 +522,11 @@ static safety_config tesla_init(uint16_t param) {
 
   safety_config ret;
   if (tesla_gen2_layout) {
+    // KOVA kova_teslaautocruiseimpl_1211: the Gen2 lists with the wheel press (were TESLA_M3_Y_LONG_TX_MSGS / TESLA_M3_Y_TX_MSGS)
     if (safety_setup.tesla_longitudinal) {
-      ret = BUILD_SAFETY_CFG(tesla_gen2_rx_checks, TESLA_M3_Y_LONG_TX_MSGS);
+      ret = BUILD_SAFETY_CFG(tesla_gen2_rx_checks, TESLA_GEN2_LONG_TX_MSGS);
     } else {
-      ret = BUILD_SAFETY_CFG(tesla_gen2_rx_checks, TESLA_M3_Y_TX_MSGS);
+      ret = BUILD_SAFETY_CFG(tesla_gen2_rx_checks, TESLA_GEN2_TX_MSGS);
     }
   } else if (safety_setup.tesla_longitudinal) {
     ret = BUILD_SAFETY_CFG(tesla_model3_y_rx_checks, TESLA_M3_Y_LONG_TX_MSGS);
@@ -426,6 +541,7 @@ static const safety_hooks tesla_hooks = {
   .rx = tesla_rx_hook,
   .tx = tesla_tx_hook,
   .fwd = tesla_fwd_hook,
+  .rx_unchecked = tesla_rx_unchecked_hook,  // KOVA kova_teslaautocruiseimpl_1211: 버스 1 진짜 휠 누름
   .get_counter = tesla_get_counter,
   .get_checksum = tesla_get_checksum,
   .compute_checksum = tesla_compute_checksum,
