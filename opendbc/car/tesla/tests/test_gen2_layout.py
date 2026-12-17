@@ -187,13 +187,30 @@ class TestTeslaGen2Layout(unittest.TestCase):
     self.assertEqual(CAR.TESLA_MODEL_Y_HW45.config.specs.wheelbase, CAR.TESLA_MODEL_Y.config.specs.wheelbase)
     self.assertAlmostEqual(get_safety_CP().wheelbase, 2.89, places=5)
     assert "wheelbase = 2.89f" in SAFETY_HEADER.read_text()
-    # Model Y L (wheelbase 3.040 m) responses reported by an external fork are not identified as any platform
+    # Exact firmware seen on the Model Y L must identify only the receive-only platform.
+    fw = [CarParams.CarFw(ecu=Ecu.eps, address=0x730, brand="tesla",
+                          fwVersion=b"TeMYG4_Main_0.0.0 (92),Y4OC.E80.003.11.2")]
+    self.assertEqual(match_fw_to_car(fw, "", log=False), (True, {CAR.TESLA_MODEL_Y_L}))
+    # Other reported firmware variants remain unregistered.
     for version in (b"TeMYG4_Main_0.0.0 (78),Y4OC.E80.003.07.0",
                     b"\x01\x0113\x04\x00\x01\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\xff\xff"):
       with self.subTest(version=version):
         fw = [CarParams.CarFw(ecu=Ecu.eps, address=0x730, brand="tesla", fwVersion=version)]
         exact, matches = match_fw_to_car(fw, "", log=False)
         self.assertEqual(matches, set())
+
+  def test_model_y_l_keeps_no_output_with_gen2_can(self):
+    for fingerprint in (gen1_fingerprint(), gen2_fingerprint()):
+      for alpha_long in (False, True):
+        with self.subTest(fingerprint=fingerprint, alpha_long=alpha_long):
+          CP = get_params(CAR.TESLA_MODEL_Y_L, fingerprint, alpha_long)
+          self.assertAlmostEqual(CP.wheelbase, 3.040, places=3)
+          self.assertTrue(CP.dashcamOnly)
+          self.assertFalse(CP.alphaLongitudinalAvailable)
+          self.assertFalse(CP.openpilotLongitudinalControl)
+          self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs], [(SafetyModel.noOutput, 0)])
+          parsers = CarInterface.CarState.get_can_parsers(CP)
+          self.assertEqual(Bus.adas in parsers, 0x399 in fingerprint[CANBUS.autopilot_party])
 
 
 class CanHarness:

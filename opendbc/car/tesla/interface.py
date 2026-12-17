@@ -56,13 +56,16 @@ class CarInterface(CarInterfaceBase):
       ret.dashcamOnly = True
       ret.radarUnavailable = True
 
-      # The Gen2 layout has only been measured on TESLA_MODEL_Y_HW45 (Model Y, EPS Y4OC003.11.2, 11/29 and 11/30 logs).
-      # Any other passive platform keeps the plain receive-only configuration, even when its CAN looks the same.
-      gen2_platform = gen2_layout and candidate == CAR.TESLA_MODEL_Y_HW45
+      gen2_platform = gen2_layout and candidate in (CAR.TESLA_MODEL_Y_HW45, CAR.TESLA_MODEL_Y_L)
       if gen2_platform:
         ret.kovaFlags |= TeslaKovaFlags.GEN2_LAYOUT.value
         if 0x3F5 in fingerprint[CANBUS.vehicle]:
           ret.kovaFlags |= TeslaKovaFlags.GEN2_VEHICLE_BUS.value
+
+      # Model Y L uses the Gen2 receive parsers and stays in noOutput.
+      if candidate == CAR.TESLA_MODEL_Y_L:
+        ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
+        return ret
 
       # Configure the steering safety model only for a complete Gen2 layout. The vehicle stays
       # dashcamOnly until the configuration is validated on a target vehicle, which keeps the

@@ -89,6 +89,13 @@ class CAR(Platforms):
     TESLA_MODEL_Y.specs,
     {Bus.party: "tesla_model3_party", Bus.adas: "tesla_model3_vehicle"},
   )
+  TESLA_MODEL_Y_L = TeslaPlatformConfig(
+    [],
+    # Tesla Model Y L owner's manual: 3040 mm wheelbase. The steering ratio is
+    # a placeholder for the receive-only platform until measured.
+    CarSpecs(wheelbase=3.040, steerRatio=12.0),
+    TESLA_MODEL_Y_HW45.dbc_dict.copy(),
+  )
   TESLA_MODEL_X = TeslaPlatformConfig(
     [TeslaCarDocsHW4("Tesla Model X (with HW4) 2024")],
     CarSpecs(wheelbase=2.960, steerRatio=12.0),
@@ -96,7 +103,7 @@ class CAR(Platforms):
 
 
 FW_QUERY_CONFIG = FwQueryConfig(
-  fw_version_regex=br".+,(?:[EYX]\d?[A-Z]*\d{3}|DL005)\.\d+(?:\.\d+)?",
+  fw_version_regex=br".+,(?:[EYX]\d?[A-Z]*\d{3}|DL005|Y4OC\.E80\.\d{3})\.\d+(?:\.\d+)?",
   requests=[
     Request(
       [StdQueries.TESTER_PRESENT_REQUEST, StdQueries.SUPPLIER_SOFTWARE_VERSION_REQUEST],
@@ -235,4 +242,5 @@ GEN2_PAUSE_FAULT_GRACE = 1.0  # s
 # set by the interface like a platform config's flags). KOVA kova_adrvonly2_1210: 플랫폼마다 붙는 우리 표시(전엔 플랫폼 flags=).
 KOVA_PLATFORM_FLAGS: dict[str, TeslaKovaFlags] = {
   CAR.TESLA_MODEL_Y_HW45: TeslaKovaFlags.PASSIVE_ONLY,
+  CAR.TESLA_MODEL_Y_L: TeslaKovaFlags.PASSIVE_ONLY,
 }
