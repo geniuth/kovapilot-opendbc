@@ -244,3 +244,8 @@ KOVA_PLATFORM_FLAGS: dict[str, TeslaKovaFlags] = {
   CAR.TESLA_MODEL_Y_HW45: TeslaKovaFlags.PASSIVE_ONLY,
   CAR.TESLA_MODEL_Y_L: TeslaKovaFlags.PASSIVE_ONLY,
 }
+
+GEN2_RECEIVE_PLATFORMS = frozenset((CAR.TESLA_MODEL_Y_HW45, CAR.TESLA_MODEL_Y_L))
+
+# This set is limited to platforms covered by the existing Gen2 wheelbase and steering limits in tesla.h.
+GEN2_CONTROL_PLATFORMS = frozenset((CAR.TESLA_MODEL_Y_HW45,))

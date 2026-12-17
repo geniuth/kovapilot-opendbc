@@ -6,6 +6,7 @@ from opendbc.car.tesla.values import TeslaSafetyFlags, TeslaFlags, CANBUS, CAR, 
 from opendbc.car.tesla.radar_interface import RadarInterface, RADAR_START_ADDR
 from opendbc.car.tesla.values import HW45_GEN2_STEER_RATIO  # KOVA kova_teslasteer_1210
 from opendbc.car.tesla.values import KOVA_PLATFORM_FLAGS, TeslaKovaFlags  # KOVA kova_adrvonly2_1210: CarParams.kovaFlags
+from opendbc.car.tesla.values import GEN2_CONTROL_PLATFORMS, GEN2_RECEIVE_PLATFORMS
 
 
 def has_gen2_layout(fingerprint) -> bool:
@@ -56,21 +57,16 @@ class CarInterface(CarInterfaceBase):
       ret.dashcamOnly = True
       ret.radarUnavailable = True
 
-      gen2_platform = gen2_layout and candidate in (CAR.TESLA_MODEL_Y_HW45, CAR.TESLA_MODEL_Y_L)
+      gen2_platform = gen2_layout and candidate in GEN2_RECEIVE_PLATFORMS
       if gen2_platform:
         ret.kovaFlags |= TeslaKovaFlags.GEN2_LAYOUT.value
         if 0x3F5 in fingerprint[CANBUS.vehicle]:
           ret.kovaFlags |= TeslaKovaFlags.GEN2_VEHICLE_BUS.value
 
-      # Model Y L uses the Gen2 receive parsers and stays in noOutput.
-      if candidate == CAR.TESLA_MODEL_Y_L:
-        ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
-        return ret
-
-      # Configure the steering safety model only for a complete Gen2 layout. The vehicle stays
-      # dashcamOnly until the configuration is validated on a target vehicle, which keeps the
-      # panda in noOutput. Longitudinal control is not offered in this stage.
-      if not gen2_platform or gen2_missing_msgs(fingerprint) or not has_das_steering_3_bit(fingerprint):
+      # A complete receive layout is necessary for the shared control path. The platform
+      # must also be covered by the steering limits enforced by Panda.
+      if (candidate not in GEN2_CONTROL_PLATFORMS or not gen2_platform or
+          gen2_missing_msgs(fingerprint) or not has_das_steering_3_bit(fingerprint)):
         ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
         return ret
 
