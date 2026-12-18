@@ -1,8 +1,9 @@
 """KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 글 1583222031434915992 'YL 도 활성해줘', 05:50:10 글 1583224815521763551 'B'): the Tesla
 Model Y L control path, step 1 'B' (openpilot steering with the stock TACC, the rest off on the Model Y L only), car side.
 - (a) a complete Gen2 layout with vehicle CAN (bus 1 0x3F5) and the Model Y L EPS firmware: panda tesla 4 + 8, not dashcam, no openpilot
-  longitudinal (no setting, no + 1 also with the setting saved on), the HW4.5 control-path vehicle model field by field (its own CarSpecs
-  3.040 m kept); without bus 1, with a missing message or the Gen1 layout receive only as before (3.040 m, 12.0, dashcam, noOutput).
+  longitudinal (no setting, no + 1 also with the setting saved on), the Model Y L's own vehicle model (kova_modelyl_1218_b: 3.040 m and
+  the steer ratio candidate 13.31, HW4.5 control-path values in the other fields; kova_modelyl_1218 had the HW4.5 one field by field);
+  without bus 1, with a missing message or the Gen1 layout receive only as before (3.040 m, 12.0, dashcam, noOutput).
 - the Model Y L only mark: GEN2_LATERAL_ONLY_PLATFORMS and GEN2_CONTROL_VEHICLE_MODEL hold the Model Y L only, every kovaFlags value stays.
 - DI_speed SNA (4095) keeps the last valid speed on the Model Y L as on the HW4.5 (the regular Model Y still reads it raw).
 - O1 O2 O4 O6 with the inputs that turn them on (the panda flags forced on as if the settings were on; TACC on with openpilot off = cancel;
@@ -10,9 +11,13 @@ Model Y L control path, step 1 'B' (openpilot steering with the stock TACC, the 
   sends DAS_steeringControl 0x488 and APS_eacMonitor 0x27D only (no 0x2B9, no 0x3C2, vibration bit 0), and those frames are the HW4.5's
   byte for byte where the vibration is not asked; the HW4.5 with the same inputs as before (0x2B9 13, the press, the vibration) - positive control.
 - the host angle limits (car controller vehicle model) of the Model Y L are the HW4.5's.
-KOVA kova_modelyl_1218: Y L 제어 길 1단계 B 차 쪽 — 제어 길 CarParams(tesla 12·대시캠 아님·종방향 칸·비트 0)·차량 모델 = HW4.5 칸마다·
+- KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12 글 1583245208575807642·07:25:42 글 1583248854281887806 'B'): the steer ratio candidate
+  (14 x 2.890 / 3.040 to two decimals), the slip factors (panda constant = the limits' vehicle model = the HW4.5 control path; the Model Y L
+  one from 3.040 m), the curvature to angle relation against the HW4.5 control path (the same at low speed, the slip factor difference
+  at speed) and the steering frames do not depend on the Model Y L vehicle model (the limits are the safety vehicle model).
+KOVA kova_modelyl_1218: Y L 제어 길 1단계 B 차 쪽 — 제어 길 CarParams(tesla 12·대시캠 아님·종방향 칸·비트 0)·차량 모델(_b: Y L 제원 3.040 + 조향비 후보 13.31)·
 버스 1 없음/빠짐/Gen1 = 수신만 · 표시 Y L 만·kovaFlags 그대로 · SNA · O1·O2·O4·O6 = Y L 은 0x488·0x27D 만(진동 0, 그 장은 HW4.5 와 바이트까지 같음),
-같은 입력 HW4.5 는 지금처럼 · 호스트 각 한계 같음."""
+같은 입력 HW4.5 는 지금처럼 · 호스트 각 한계 같음 · _b: 13.31·미끄럼 계수·굽음↔각 관계·차량 모델과 상관없는 조향 장."""
 import unittest
 
 from opendbc.car import structs
@@ -20,18 +25,18 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.lateral import apply_steer_angle_limits_vm
 from opendbc.car.structs import CarParams
-from opendbc.car.tesla.carcontroller import get_gen2_safety_CP
+from opendbc.car.tesla.carcontroller import get_gen2_safety_CP, get_safety_CP
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.stock_auto_cruise import IDLE_FRAME, PRESS_FRAME, SWC_ADDR, tesla_auto_cruise_enabled, tesla_auto_cruise_supported
 from opendbc.car.tesla.teslacan import lane_departure_haptic_supported
-from opendbc.car.tesla.tests.test_gen2_layout import CLOSED_DOORS, CanHarness, gen1_fingerprint, gen2_fingerprint, merge
+from opendbc.car.tesla.tests.test_gen2_layout import CLOSED_DOORS, SAFETY_HEADER, CanHarness, gen1_fingerprint, gen2_fingerprint, merge
 from opendbc.car.tesla.tests.test_tesla_hw45_auto_cruise_1211 import STEP_NS, SWITCH, Car
 from opendbc.car.tesla.tests.test_tesla_hw45_long_1210 import das_control, flat
 from opendbc.car.tesla.values import (CANBUS, CAR, DI_SPEED_SNA_KPH, GEN2_CONTROL_PLATFORMS, GEN2_CONTROL_VEHICLE_MODEL,
                                       GEN2_LATERAL_ONLY_PLATFORMS, GEN2_LATERAL_ONLY_TX, GEN2_RECEIVE_PLATFORMS, GEN2_REQUIRED_MSGS,
-                                      HW45_GEN2_STEER_RATIO, KOVA_PLATFORM_FLAGS, CarControllerParams, TeslaKovaFlags, TeslaSafetyFlags,
-                                      gen2_lateral_only)
-from opendbc.car.vehicle_model import VehicleModel
+                                      HW45_GEN2_STEER_RATIO, KOVA_PLATFORM_FLAGS, YL_GEN2_STEER_RATIO, CarControllerParams, TeslaKovaFlags,
+                                      TeslaSafetyFlags, gen2_lateral_only)
+from opendbc.car.vehicle_model import VehicleModel, calc_slip_factor
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 SafetyModel = CarParams.SafetyModel
@@ -46,6 +51,9 @@ TESLA_FLAGS = int(ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL | ALTERNATIVE_EXPERIE
 VEHICLE_MODEL_FIELDS = ("wheelbase", "steerRatio", "centerToFront", "tireStiffnessFactor", "rotationalInertiaPerMass",
                         "tireStiffnessFrontPerMass", "tireStiffnessRearPerMass", "minSteerSpeed", "minEnableSpeed", "maxLateralAccel",
                         "steerActuatorDelay", "steerLimitTimer", "steerAtStandstill", "steerControlType")
+# KOVA kova_modelyl_1218_b: the fields the Model Y L's own vehicle model sets apart from the HW4.5 control path (the rest stay the same)
+# KOVA kova_modelyl_1218_b: Y L 제원으로 HW4.5 제어 길과 달라지는 칸(나머지는 같음)
+OWN_MODEL_FIELDS = ("wheelbase", "steerRatio", "centerToFront", "rotationalInertiaPerMass")
 STANDBY, ENABLED = 1, 2  # DI_cruiseState
 DAS_CONTROL, STEERING_CONTROL, EAC_MONITOR = 0x2B9, 0x488, 0x27D
 ACC_ON, ACC_CANCEL = 4, 13
@@ -87,28 +95,47 @@ class TestModelYLParams(unittest.TestCase):
         self.assertEqual(CP.steerControlType, CarParams.SteerControlType.angle)
 
   def test_vehicle_model_is_the_hw45_control_path(self):
+    # KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12·07:25:42 'B'): pinned the HW4.5 control-path vehicle model in every field (2.890 m,
+    # 14, 1.445 m, the same curvature at every point) -> the Model Y L's own: 3.040 m, the steer ratio candidate 13.31, 1.520 m and its
+    # rotational inertia (OWN_MODEL_FIELDS); the other fields stay the HW4.5 control path's; the curvature the same at low speed and apart
+    # by the slip factor at speed. The test name stays (kova_modelyl_1218).
+    # KOVA kova_modelyl_1218_b: 기대값 HW4.5 칸마다 → Y L 제원(3.040·13.31·1.520·관성) + 나머지 칸 HW4.5 그대로 · 굽음은 저속 같음·빠르면 미끄럼 계수 차
+    # KOVA kova_modelyl_1218_b: (시험 이름은 앞 일 그대로)
     for alpha_long in (False, True):
       with self.subTest(alpha_long=alpha_long):
         yl, hw45 = params(YL, alpha_long=alpha_long), params(HW45, alpha_long=alpha_long)
         for field in VEHICLE_MODEL_FIELDS:
-          self.assertEqual(getattr(yl, field), getattr(hw45, field), field)
-        self.assertAlmostEqual(yl.wheelbase, 2.890, places=6)
-        self.assertEqual(yl.steerRatio, HW45_GEN2_STEER_RATIO)
-        self.assertEqual(HW45_GEN2_STEER_RATIO, 14.0)
-        self.assertAlmostEqual(yl.centerToFront, 1.445, places=6)
+          if field in OWN_MODEL_FIELDS:
+            self.assertNotEqual(getattr(yl, field), getattr(hw45, field), field)
+          else:
+            self.assertEqual(getattr(yl, field), getattr(hw45, field), field)
+        self.assertAlmostEqual(yl.wheelbase, 3.040, places=6)
+        self.assertAlmostEqual(yl.steerRatio, YL_GEN2_STEER_RATIO, places=5)  # CarParams float32
+        self.assertEqual(YL_GEN2_STEER_RATIO, 13.31)
+        self.assertAlmostEqual(yl.centerToFront, 1.520, places=6)
         self.assertEqual(yl.tireStiffnessFactor, 1.0)
-        # the same curvature for every angle and speed (paramsd starts from these, controlsd and the planner use them)
+        self.assertEqual(yl.rotationalInertiaPerMass, params(YL, gen1_fingerprint()).rotationalInertiaPerMass)  # the 3.040 m one
+        # the curvature for an angle (paramsd starts from these, controlsd and the planner use them): steer ratio x wheelbase and the
+        # slip factor set it apart from the HW4.5 control path, nothing else; at 0.5 m/s it is the same within 0.01 %
         vm_yl, vm_hw45 = VehicleModel(yl), VehicleModel(hw45)
+        sf_yl, sf_hw45 = calc_slip_factor(vm_yl), calc_slip_factor(vm_hw45)
         for v in (0.5, 5.0, 15.0, 30.0, 40.0):
+          expected = (hw45.steerRatio * hw45.wheelbase) / (yl.steerRatio * yl.wheelbase) * (1 - sf_hw45 * v ** 2) / (1 - sf_yl * v ** 2)
           for angle in (-0.5, -0.05, 0.01, 0.2, 1.0):
-            self.assertEqual(vm_yl.calc_curvature(angle, v, 0.0), vm_hw45.calc_curvature(angle, v, 0.0))
+            ratio = vm_yl.calc_curvature(angle, v, 0.0) / vm_hw45.calc_curvature(angle, v, 0.0)
+            self.assertAlmostEqual(ratio, expected, delta=1e-9)
+            if v <= 0.5:
+              self.assertAlmostEqual(ratio, 1.0, delta=1e-4)
     # the platform's own specs stay (identification, the receive-only path)
     self.assertAlmostEqual(YL.config.specs.wheelbase, 3.040, places=6)
     self.assertEqual(YL.config.specs.steerRatio, 12.0)
 
   def test_only_these_fields_differ_from_the_hw45(self):
-    for alpha_long, expected in ((False, {"carFingerprint", "alphaLongitudinalAvailable"}),
-                                 (True, {"carFingerprint", "alphaLongitudinalAvailable", "openpilotLongitudinalControl", "safetyConfigs"})):
+    # KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12·07:25:42 'B'): pinned {carFingerprint, alphaLongitudinalAvailable} (+ the
+    # longitudinal two) -> + the Model Y L's own vehicle model fields (OWN_MODEL_FIELDS). KOVA kova_modelyl_1218_b: + Y L 제원 칸 넷
+    own = set(OWN_MODEL_FIELDS)
+    for alpha_long, expected in ((False, {"carFingerprint", "alphaLongitudinalAvailable"} | own),
+                                 (True, {"carFingerprint", "alphaLongitudinalAvailable", "openpilotLongitudinalControl", "safetyConfigs"} | own)):
       with self.subTest(alpha_long=alpha_long):
         yl, hw45 = flat(params(YL, alpha_long=alpha_long).to_dict()), flat(params(HW45, alpha_long=alpha_long).to_dict())
         self.assertEqual(set(yl), set(hw45))
@@ -143,7 +170,9 @@ class TestModelYLParams(unittest.TestCase):
   def test_marks_only_on_the_model_y_l(self):
     self.assertEqual(GEN2_LATERAL_ONLY_PLATFORMS, frozenset((YL,)))
     self.assertEqual(set(GEN2_CONTROL_VEHICLE_MODEL), {YL})
-    self.assertEqual(GEN2_CONTROL_VEHICLE_MODEL[YL], HW45.config.specs.override(steerRatio=HW45_GEN2_STEER_RATIO))
+    # KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12·07:25:42 'B'): pinned the HW4.5 specs with steer ratio 14 -> the Model Y L specs with
+    # the steer ratio candidate. KOVA kova_modelyl_1218_b: 기대값 HW4.5 제원 + 14 → Y L 제원 + 13.31
+    self.assertEqual(GEN2_CONTROL_VEHICLE_MODEL[YL], YL.config.specs.override(steerRatio=YL_GEN2_STEER_RATIO))
     self.assertEqual(GEN2_CONTROL_PLATFORMS, frozenset((HW45, YL)))
     self.assertEqual(GEN2_RECEIVE_PLATFORMS, frozenset((HW45, YL)))
     self.assertEqual(GEN2_LATERAL_ONLY_TX, ((STEERING_CONTROL, CANBUS.party), (EAC_MONITOR, CANBUS.party)))
@@ -296,6 +325,83 @@ class TestModelYLSends(unittest.TestCase):
         self.assertEqual(len(depart_yl), len(depart_hw45))
         for a, b in zip(depart_yl, depart_hw45, strict=True):
           self.assertEqual((a[0] & 0x7F, a[1], a[2]), (b[0] & 0x7F, b[1], b[2]))  # only the vibration bit (and the checksum) differ
+
+
+class RequestCar(Car):
+  """KOVA kova_modelyl_1218_b: the 1211 Car harness with an angle request (deg) while engaged with TACC on - the car controller limits it.
+  KOVA kova_modelyl_1218_b: 켜진 채 각 요청(도)을 넣는 1211 틀 — 컨트롤러가 한계로 자름."""
+
+  def request(self, angle: float, kph: float):
+    frames = [self.status(self.frame % 2, 1)]
+    if self.frame % 10 == 0:
+      frames.append(CanData(SWC_ADDR, IDLE_FRAME, CANBUS.vehicle))
+    values = merge({"EPAS3S_sysStatus": {"EPAS3S_torsionBarTorque": 0.0}}, self.values(cruise=ENABLED, kph=kph))
+    all_frames = self.common(values, (SWITCH,)) + frames
+    all_frames.append(self.doors())
+    self.frame += 1
+    self.t += STEP_NS
+    self.CI.update([(self.t, all_frames)])
+    CC = structs.CarControl()
+    CC.enabled = CC.latActive = True
+    CC.actuators.steeringAngleDeg = angle
+    _, sends = self.CI.apply(CC.as_reader(), self.t)
+    return [(addr, bytes(dat), bus) for addr, dat, bus in sends]
+
+
+class TestModelYLOwnVehicleModel(unittest.TestCase):
+  """KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12 글 1583245208575807642·07:25:42 글 1583248854281887806 'B'): the Model Y L control-path
+  vehicle model is its own (3.040 m) with the steer ratio candidate 13.31 - it keeps steer ratio x wheelbase of the HW4.5 control path
+  (the Gen2 limits' vehicle model), not a measured steering ratio - and the Gen2 limits stay (panda tesla.h, get_gen2_safety_CP).
+  KOVA kova_modelyl_1218_b: Y L 제어 길 차량 모델 = Y L 제원 + 조향비 후보 13.31(곡 유지, 실측 아님) · Gen2 한계 그대로."""
+
+  def test_steer_ratio_candidate(self):
+    self.assertEqual(YL_GEN2_STEER_RATIO, round(HW45_GEN2_STEER_RATIO * HW45.config.specs.wheelbase / YL.config.specs.wheelbase, 2))
+    self.assertEqual(YL_GEN2_STEER_RATIO, 13.31)
+    yl, hw45 = params(YL), params(HW45)
+    product_yl, product_hw45 = yl.steerRatio * yl.wheelbase, hw45.steerRatio * hw45.wheelbase
+    self.assertAlmostEqual(product_yl, 40.4624, places=4)
+    self.assertAlmostEqual(product_hw45, 40.46, places=4)
+    self.assertLess(abs(product_yl / product_hw45 - 1), 1e-4)  # +0.006 %
+    # the host limits' vehicle model stays the TESLA_MODEL_Y one with 14 (the panda numbers: test_gen2_layout, SAFETY_HEADER)
+    safety = get_gen2_safety_CP()
+    self.assertEqual((safety.carFingerprint, safety.steerRatio), (CAR.TESLA_MODEL_Y, HW45_GEN2_STEER_RATIO))
+    self.assertAlmostEqual(safety.wheelbase, 2.890, places=6)
+
+  def test_slip_factors(self):
+    # the panda constant (tesla.h, calc_slip_factor of the TESLA_MODEL_Y vehicle model) = the host limits' vehicle model = the HW4.5 control
+    # path (and the Model Y L of kova_modelyl_1218); the Model Y L's own from 3.040 m: with the centre of gravity ratio 0.5 the per mass
+    # tire stiffness does not change, so the slip factor goes with 1 / wheelbase
+    text = SAFETY_HEADER.read_text()
+    block = text[text.index("TESLA_GEN2_STEERING_PARAMS = {"):]
+    self.assertIn(".slip_factor = -0.000580374383851451f", block[:block.index("};")])
+    panda = -0.000580374383851451
+    sf_safety = calc_slip_factor(VehicleModel(get_gen2_safety_CP()))
+    self.assertEqual(sf_safety, calc_slip_factor(VehicleModel(get_safety_CP())))
+    self.assertEqual(sf_safety, calc_slip_factor(VehicleModel(params(HW45))))
+    self.assertAlmostEqual(sf_safety / panda, 1.0, delta=1e-6)  # 1.4e-7 apart: CarParams holds 2.89 m and 1.445 m as float32
+    yl, hw45 = params(YL), params(HW45)
+    sf_yl = calc_slip_factor(VehicleModel(yl))
+    self.assertAlmostEqual(sf_yl / sf_safety, hw45.wheelbase / yl.wheelbase, delta=1e-9)
+    self.assertAlmostEqual(sf_yl, -0.00055174, delta=1e-8)
+
+  def test_steering_frames_do_not_depend_on_the_vehicle_model(self):
+    # the car controller limits the request with the safety vehicle model (get_gen2_safety_CP), not with CarParams: the Model Y L frames
+    # with its own vehicle model = with the kova_modelyl_1218 fields (the HW4.5 control path) put in, for the same requests and speeds
+    yl, yl_prev, hw45 = params(YL), params(YL), params(HW45)
+    for field in OWN_MODEL_FIELDS:
+      setattr(yl_prev, field, getattr(hw45, field))
+    self.assertNotEqual(yl.steerRatio, yl_prev.steerRatio)
+    sends = []
+    for CP in (yl, yl_prev):
+      car = RequestCar(CP)
+      out = []
+      for kph in (20.0, 60.0, 100.0, 130.0):
+        for i in range(100):
+          out += car.request(min(i * 1.5, 90.0) * (1 if kph < 100 else -1), kph)
+      sends.append(out)
+    self.assertEqual(sends[0], sends[1])
+    angles = {dat[:2] for addr, dat, _ in sends[0] if addr == STEERING_CONTROL and control_type(dat) == 1}
+    self.assertGreater(len(angles), 50)  # the requests went out (limited), not the measured angle
 
 
 if __name__ == "__main__":

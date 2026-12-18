@@ -93,7 +93,8 @@ class CAR(Platforms):
     [],
     # Tesla Model Y L owner's manual: 3040 mm wheelbase. The steering ratio is
     # a placeholder for the receive-only platform until measured.
-    # KOVA kova_modelyl_1218: its control path drives with GEN2_CONTROL_VEHICLE_MODEL (the HW4.5 one) / 제어 길은 HW4.5 차량 모델(아래 칸)
+    # KOVA kova_modelyl_1218_b: its control path drives with these specs and the steer ratio candidate YL_GEN2_STEER_RATIO 13.31
+    # (GEN2_CONTROL_VEHICLE_MODEL) / 제어 길 = 이 제원 + 조향비 후보 13.31(아래 칸)
     CarSpecs(wheelbase=3.040, steerRatio=12.0),
     TESLA_MODEL_Y_HW45.dbc_dict.copy(),
   )
@@ -248,11 +249,12 @@ KOVA_PLATFORM_FLAGS: dict[str, TeslaKovaFlags] = {
 
 GEN2_RECEIVE_PLATFORMS = frozenset((CAR.TESLA_MODEL_Y_HW45, CAR.TESLA_MODEL_Y_L))
 
-# The platforms the Gen2 control path is offered on. Both drive with the vehicle model of the Gen2 limits in tesla.h
-# (TESLA_GEN2_STEERING_PARAMS 2.89 m and 14, carcontroller get_gen2_safety_CP): the Model Y L with the HW4.5 control-path vehicle
-# model (GEN2_CONTROL_VEHICLE_MODEL) and steering only (GEN2_LATERAL_ONLY_PLATFORMS).
+# The platforms the Gen2 control path is offered on. Both are limited by the Gen2 limits (tesla.h TESLA_GEN2_STEERING_PARAMS 2.89 m and
+# 14, carcontroller get_gen2_safety_CP); the HW4.5 drives with that vehicle model, the Model Y L with its own (GEN2_CONTROL_VEHICLE_MODEL:
+# 3.040 m and the steer ratio candidate 13.31 keeping steer ratio x wheelbase) and steering only (GEN2_LATERAL_ONLY_PLATFORMS).
 # KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 'YL 도 활성해줘'·05:50:10 'B'): the Model Y L added. KOVA: Gen2 제어 길을 여는 차종 — 둘 다
-# KOVA kova_modelyl_1218: tesla.h Gen2 한계 묶음(2.89 m·14)과 같은 차량 모델로 달림(Y L 은 HW4.5 제어 길 차량 모델·조향만).
+# KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12·07:25:42 'B'): tesla.h Gen2 한계 묶음(2.89 m·14)으로 자름, 차량 모델은 HW4.5 = 그 묶음,
+# KOVA kova_modelyl_1218_b: Y L = 자기 제원(3.040 m + 조향비 후보 13.31, 곡 유지)·조향만.
 GEN2_CONTROL_PLATFORMS = frozenset((CAR.TESLA_MODEL_Y_HW45, CAR.TESLA_MODEL_Y_L))
 
 # KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 'YL 도 활성해줘'·05:50:10 'B'): the Model Y L control path, step 1 'B': openpilot steers
@@ -272,14 +274,24 @@ def gen2_lateral_only(CP) -> bool:
   return getattr(CP, "carFingerprint", "") in GEN2_LATERAL_ONLY_PLATFORMS
 
 
-# KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07·05:50:10 'B'): the vehicle model of a Gen2 control path other than the platform's own specs -
-# the Model Y L takes the HW4.5 control-path one (wheelbase 2.890 m, steer ratio HW45_GEN2_STEER_RATIO 14, the HW4.5 centre of gravity
-# ratio and tire stiffness factor), as the sunnypilot/bfayers branches drive the Model Y L as the regular Model Y; the same numbers as the
-# Gen2 limits (panda tesla.h TESLA_GEN2_STEERING_PARAMS, get_gen2_safety_CP). Its own CarSpecs (3.040 m, owner's manual) stay for
-# identification and the receive-only path. janpoo's 12/18 decision (vault faf6d4a and 22b7f29 said not to copy the HW4.5 values to it).
-# KOVA kova_modelyl_1218: Gen2 제어 길 차량 모델 — Y L = HW4.5 제어 길 값(축거 2.890·조향비 14·무게중심 비·타이어 강성 계수,
-# KOVA kova_modelyl_1218: sunny/bfayers 의 Y L = 보통 Model Y 칸, 판다·호스트 Gen2 한계 묶음과 같은 숫자). 실제 제원(3.040 m)은 식별·수신 길에 그대로.
-# KOVA kova_modelyl_1218: 장푸님 12/18 결정(vault 의 '복사하지 않는다'와 다른 길).
+# KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12 글 1583245208575807642 'y와 yl은 분리해서 각각의 차량 제원'·07:25:42 글
+# 1583248854281887806 'B'): the Model Y L control-path steer ratio, a setting candidate and not a measured Model Y L steering ratio:
+# HW45_GEN2_STEER_RATIO 14 x 2.890 / 3.040 = 13.309, to two decimals. It keeps steer ratio x wheelbase (40.46) of the HW4.5 control path
+# and so its curvature to steering wheel angle at low speed and small angles, the Gen2 limits' one (tesla.h, get_gen2_safety_CP);
+# at speed the slip factor of the 3.040 m vehicle model differs a little. 14 is the HW4.5 fit (HW45_GEN2_STEER_RATIO above: the 12/09 logs
+# of that car, yaw rate at 18-78 km/h, the 2.890 m vehicle model); there is no Model Y L fit.
+# KOVA kova_modelyl_1218_b: Y L 제어 길 조향비 = 설정 후보(Y L 실제 조향비 확인값 아님) — 14 × 2.890 ÷ 3.040 = 13.309 를 둘째 자리로.
+# KOVA kova_modelyl_1218_b: 조향비 × 축거(40.46)를 HW4.5 제어 길(= Gen2 한계 묶음)과 맞춰 저속·작은 각의 '굽음 ↔ 핸들 각'을 지킴,
+# KOVA kova_modelyl_1218_b: 빠른 속도는 3.040 m 미끄럼 계수로 조금 다름. 14 = HW4.5 차 기록으로 맞춘 값(2.890 m 모델), Y L 로 맞춘 값 없음.
+YL_GEN2_STEER_RATIO = 13.31
+
+# KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07·05:50:10 'B'): the vehicle model of a Gen2 control path other than the platform's own specs.
+# KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12·07:25:42 'B'): the Model Y L drives with its own CarSpecs (3.040 m, owner's manual,
+# the default centre of gravity ratio and tire stiffness factor) and the steer ratio candidate YL_GEN2_STEER_RATIO, not the HW4.5 2.890 m
+# and 14 (kova_modelyl_1218 took those, as the sunnypilot/bfayers branches drive it as the regular Model Y; vault faf6d4a and 22b7f29 said
+# not to copy them). The Gen2 limits stay (panda tesla.h TESLA_GEN2_STEERING_PARAMS, get_gen2_safety_CP).
+# KOVA kova_modelyl_1218_b: Gen2 제어 길 차량 모델 — Y L = 자기 제원(3.040 m·무게중심 비·타이어 강성 계수 기본값) + 조향비 후보 13.31
+# KOVA kova_modelyl_1218_b: (앞 일의 HW4.5 2.890·14 대신). 판다·호스트 Gen2 한계 묶음은 그대로.
 GEN2_CONTROL_VEHICLE_MODEL: dict[str, CarSpecs] = {
-  CAR.TESLA_MODEL_Y_L: CAR.TESLA_MODEL_Y_HW45.config.specs.override(steerRatio=HW45_GEN2_STEER_RATIO),
+  CAR.TESLA_MODEL_Y_L: CAR.TESLA_MODEL_Y_L.config.specs.override(steerRatio=YL_GEN2_STEER_RATIO),
 }

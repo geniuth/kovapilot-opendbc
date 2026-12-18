@@ -205,11 +205,13 @@ class TestTeslaGen2Layout(unittest.TestCase):
         with self.subTest(fingerprint=fingerprint, alpha_long=alpha_long):
           CP = get_params(CAR.TESLA_MODEL_Y_L, fingerprint, alpha_long)
           # KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 'YL 도 활성해줘'·05:50:10 'B'): pinned 3.040 m, dashcam and noOutput with every
-          # fingerprint -> the complete Gen2 layout with vehicle CAN (gen2_fingerprint) is the control path: the HW4.5 control-path vehicle
-          # model (2.890 m), not dashcam, panda tesla 4 + 8; the Gen1 fingerprint stays as before. The longitudinal lines below stay.
-          # KOVA kova_modelyl_1218: 기대값 — Gen2 지문(버스 1 포함)이면 제어 길(2.890·대시캠 아님·tesla 12), Gen1 은 그대로. 종방향 두 줄 그대로
+          # fingerprint -> the complete Gen2 layout with vehicle CAN (gen2_fingerprint) is the control path: not dashcam, panda tesla 4 + 8;
+          # the Gen1 fingerprint stays as before. The longitudinal lines below stay. KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12·07:25:42
+          # 'B'): the control path drives with the Model Y L's own 3.040 m again (2.890 m in kova_modelyl_1218), the pinned value before.
+          # KOVA kova_modelyl_1218: 기대값 — Gen2 지문(버스 1 포함)이면 제어 길(대시캠 아님·tesla 12), Gen1 은 그대로. 종방향 두 줄 그대로
+          # KOVA kova_modelyl_1218_b: 축거는 두 지문 모두 3.040(앞 일 2.890 → 바탕 기대값으로)
           control = 0x399 in fingerprint[CANBUS.autopilot_party]
-          self.assertAlmostEqual(CP.wheelbase, 2.890 if control else 3.040, places=3)
+          self.assertAlmostEqual(CP.wheelbase, 3.040, places=3)
           self.assertEqual(CP.dashcamOnly, not control)
           self.assertFalse(CP.alphaLongitudinalAvailable)
           self.assertFalse(CP.openpilotLongitudinalControl)
