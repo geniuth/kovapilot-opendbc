@@ -83,9 +83,9 @@ class CarInterface(CarInterfaceBase):
         ret.dashcamOnly = False
         ret.steerRatio = HW45_GEN2_STEER_RATIO
         # KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 'YL 도 활성해줘'·05:50:10 'B'): a platform in GEN2_CONTROL_VEHICLE_MODEL (the Model Y L)
-        # drives with that vehicle model (kova_modelyl_1218_b: its own specs and the steer ratio candidate): wheelbase, steer ratio, centre of
+        # drives with that vehicle model (kova_modelyl_1218_b: its own specs and the steer ratio, ilufix 14.0): wheelbase, steer ratio, centre of
         # gravity and tire stiffness factor here, the per mass values from them in get_params. The HW4.5 is not in it (unchanged).
-        # KOVA kova_modelyl_1218_b: Y L 제어 길 차량 모델 = 그 칸 값(Y L 제원 + 조향비 후보 13.31 — 축거·조향비·무게중심·타이어 강성 계수,
+        # KOVA kova_modelyl_1218_b: Y L 제어 길 차량 모델 = 그 칸 값(Y L 제원 + 조향비 14.0(ilufix) — 축거·조향비·무게중심·타이어 강성 계수,
         # KOVA kova_modelyl_1218: 질량당 값은 get_params 가 셈) — 덮는 곳 여기 하나
         model = GEN2_CONTROL_VEHICLE_MODEL.get(candidate)
         if model is not None:
