@@ -2,6 +2,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.tesla.values import CANBUS, CarControllerParams
 from opendbc.car.tesla.values import TeslaKovaFlags  # KOVA kova_teslasettingsimpl_1212
 from opendbc.car.kova_flags import kova_flags  # KOVA kova_teslasettingsimpl_1212
+from opendbc.car.tesla.values import gen2_lateral_only  # KOVA kova_modelyl_1218
 
 
 class TeslaCAN:
@@ -61,4 +62,6 @@ def tesla_checksum(address: int, sig, d: bytearray) -> int:
 # KOVA kova_teslasettingsimpl_1212: 차선 이탈 진동 지원 = Gen2(모델 Y HW4.5, carstate·carcontroller 와 같은 kovaFlags GEN2_LAYOUT)만, passive·대시캠·notCar
 # KOVA kova_teslasettingsimpl_1212: 시동은 아님 — kovapilot 판단과 carcontroller 가 이 한 곳을 씀
 def lane_departure_haptic_supported(CP) -> bool:
-  return bool(CP.brand == "tesla" and kova_flags(CP) & TeslaKovaFlags.GEN2_LAYOUT and not (CP.passive or CP.dashcamOnly or CP.notCar))
+  # KOVA kova_modelyl_1218 (장푸님 12/18 05:50:10 'B'): not on a steering only platform (the Model Y L). KOVA kova_modelyl_1218: Y L 은 지원 안 함
+  return bool(CP.brand == "tesla" and kova_flags(CP) & TeslaKovaFlags.GEN2_LAYOUT and not (CP.passive or CP.dashcamOnly or CP.notCar) and
+              not gen2_lateral_only(CP))

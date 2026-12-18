@@ -204,11 +204,18 @@ class TestTeslaGen2Layout(unittest.TestCase):
       for alpha_long in (False, True):
         with self.subTest(fingerprint=fingerprint, alpha_long=alpha_long):
           CP = get_params(CAR.TESLA_MODEL_Y_L, fingerprint, alpha_long)
-          self.assertAlmostEqual(CP.wheelbase, 3.040, places=3)
-          self.assertTrue(CP.dashcamOnly)
+          # KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 'YL 도 활성해줘'·05:50:10 'B'): pinned 3.040 m, dashcam and noOutput with every
+          # fingerprint -> the complete Gen2 layout with vehicle CAN (gen2_fingerprint) is the control path: the HW4.5 control-path vehicle
+          # model (2.890 m), not dashcam, panda tesla 4 + 8; the Gen1 fingerprint stays as before. The longitudinal lines below stay.
+          # KOVA kova_modelyl_1218: 기대값 — Gen2 지문(버스 1 포함)이면 제어 길(2.890·대시캠 아님·tesla 12), Gen1 은 그대로. 종방향 두 줄 그대로
+          control = 0x399 in fingerprint[CANBUS.autopilot_party]
+          self.assertAlmostEqual(CP.wheelbase, 2.890 if control else 3.040, places=3)
+          self.assertEqual(CP.dashcamOnly, not control)
           self.assertFalse(CP.alphaLongitudinalAvailable)
           self.assertFalse(CP.openpilotLongitudinalControl)
-          self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs], [(SafetyModel.noOutput, 0)])
+          self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs],
+                           [(SafetyModel.tesla, TeslaSafetyFlags.GEN2_LAYOUT | TeslaSafetyFlags.GEN2_STEER_PAUSE)] if control else
+                           [(SafetyModel.noOutput, 0)])
           parsers = CarInterface.CarState.get_can_parsers(CP)
           self.assertEqual(Bus.adas in parsers, 0x399 in fingerprint[CANBUS.autopilot_party])
 

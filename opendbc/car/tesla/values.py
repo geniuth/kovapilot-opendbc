@@ -93,6 +93,7 @@ class CAR(Platforms):
     [],
     # Tesla Model Y L owner's manual: 3040 mm wheelbase. The steering ratio is
     # a placeholder for the receive-only platform until measured.
+    # KOVA kova_modelyl_1218: its control path drives with GEN2_CONTROL_VEHICLE_MODEL (the HW4.5 one) / 제어 길은 HW4.5 차량 모델(아래 칸)
     CarSpecs(wheelbase=3.040, steerRatio=12.0),
     TESLA_MODEL_Y_HW45.dbc_dict.copy(),
   )
@@ -247,5 +248,38 @@ KOVA_PLATFORM_FLAGS: dict[str, TeslaKovaFlags] = {
 
 GEN2_RECEIVE_PLATFORMS = frozenset((CAR.TESLA_MODEL_Y_HW45, CAR.TESLA_MODEL_Y_L))
 
-# This set is limited to platforms covered by the existing Gen2 wheelbase and steering limits in tesla.h.
-GEN2_CONTROL_PLATFORMS = frozenset((CAR.TESLA_MODEL_Y_HW45,))
+# The platforms the Gen2 control path is offered on. Both drive with the vehicle model of the Gen2 limits in tesla.h
+# (TESLA_GEN2_STEERING_PARAMS 2.89 m and 14, carcontroller get_gen2_safety_CP): the Model Y L with the HW4.5 control-path vehicle
+# model (GEN2_CONTROL_VEHICLE_MODEL) and steering only (GEN2_LATERAL_ONLY_PLATFORMS).
+# KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 'YL 도 활성해줘'·05:50:10 'B'): the Model Y L added. KOVA: Gen2 제어 길을 여는 차종 — 둘 다
+# KOVA kova_modelyl_1218: tesla.h Gen2 한계 묶음(2.89 m·14)과 같은 차량 모델로 달림(Y L 은 HW4.5 제어 길 차량 모델·조향만).
+GEN2_CONTROL_PLATFORMS = frozenset((CAR.TESLA_MODEL_Y_HW45, CAR.TESLA_MODEL_Y_L))
+
+# KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 'YL 도 활성해줘'·05:50:10 'B'): the Model Y L control path, step 1 'B': openpilot steers
+# (DAS_steeringControl 0x488, APS_eacMonitor 0x27D) with the stock TACC, and the rest stays off on it only (HW4.5 unchanged): openpilot
+# longitudinal (interface), the stock cruise cancel 0x2B9 13 and every other frame (carcontroller keeps GEN2_LATERAL_ONLY_TX only),
+# always-on lateral and the blind-spot lane change (kovapilot vehicle/always_lateral.py), the automatic cruise 0x3C2 (stock_auto_cruise.py)
+# and the lane departure vibration (teslacan.py). Its EPS response, release and real steering ratio are not validated.
+# KOVA kova_modelyl_1218: Y L 1단계 B — 콤마 조향(0x488·0x27D) + 순정 TACC 만, 나머지(콤마 종방향·0x2B9 13 과 그 밖 장·항시 조향·BSM 차선 변경·
+# KOVA kova_modelyl_1218: 자동 크루즈 0x3C2·차선 이탈 진동)는 Y L 에서만 끔(HW4.5 그대로). Y L EPS 응답·풀림·실제 조향비는 미검증.
+GEN2_LATERAL_ONLY_PLATFORMS = frozenset((CAR.TESLA_MODEL_Y_L,))
+GEN2_LATERAL_ONLY_TX = ((0x488, CANBUS.party), (0x27D, CANBUS.party))  # (address, bus) its car controller sends
+
+
+def gen2_lateral_only(CP) -> bool:
+  """KOVA kova_modelyl_1218: a steering only Gen2 platform (CarParams.carFingerprint; a stand-in without the field is not).
+  KOVA kova_modelyl_1218: 조향만 내보내는 Gen2 차종인지(carFingerprint 로 봄, 칸 없는 대역은 아님)."""
+  return getattr(CP, "carFingerprint", "") in GEN2_LATERAL_ONLY_PLATFORMS
+
+
+# KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07·05:50:10 'B'): the vehicle model of a Gen2 control path other than the platform's own specs -
+# the Model Y L takes the HW4.5 control-path one (wheelbase 2.890 m, steer ratio HW45_GEN2_STEER_RATIO 14, the HW4.5 centre of gravity
+# ratio and tire stiffness factor), as the sunnypilot/bfayers branches drive the Model Y L as the regular Model Y; the same numbers as the
+# Gen2 limits (panda tesla.h TESLA_GEN2_STEERING_PARAMS, get_gen2_safety_CP). Its own CarSpecs (3.040 m, owner's manual) stay for
+# identification and the receive-only path. janpoo's 12/18 decision (vault faf6d4a and 22b7f29 said not to copy the HW4.5 values to it).
+# KOVA kova_modelyl_1218: Gen2 제어 길 차량 모델 — Y L = HW4.5 제어 길 값(축거 2.890·조향비 14·무게중심 비·타이어 강성 계수,
+# KOVA kova_modelyl_1218: sunny/bfayers 의 Y L = 보통 Model Y 칸, 판다·호스트 Gen2 한계 묶음과 같은 숫자). 실제 제원(3.040 m)은 식별·수신 길에 그대로.
+# KOVA kova_modelyl_1218: 장푸님 12/18 결정(vault 의 '복사하지 않는다'와 다른 길).
+GEN2_CONTROL_VEHICLE_MODEL: dict[str, CarSpecs] = {
+  CAR.TESLA_MODEL_Y_L: CAR.TESLA_MODEL_Y_HW45.config.specs.override(steerRatio=HW45_GEN2_STEER_RATIO),
+}
