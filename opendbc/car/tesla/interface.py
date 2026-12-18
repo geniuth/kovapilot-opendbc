@@ -7,7 +7,7 @@ from opendbc.car.tesla.radar_interface import RadarInterface, RADAR_START_ADDR
 from opendbc.car.tesla.values import HW45_GEN2_STEER_RATIO  # KOVA kova_teslasteer_1210
 from opendbc.car.tesla.values import KOVA_PLATFORM_FLAGS, TeslaKovaFlags  # KOVA kova_adrvonly2_1210: CarParams.kovaFlags
 from opendbc.car.tesla.values import GEN2_CONTROL_PLATFORMS, GEN2_RECEIVE_PLATFORMS
-from opendbc.car.tesla.values import GEN2_CONTROL_VEHICLE_MODEL, GEN2_LATERAL_ONLY_PLATFORMS  # KOVA kova_modelyl_1218
+from opendbc.car.tesla.values import GEN2_CONTROL_VEHICLE_MODEL  # KOVA kova_modelyl_1218
 
 
 def has_gen2_layout(fingerprint) -> bool:
@@ -98,11 +98,8 @@ class CarInterface(CarInterfaceBase):
         # KOVA kova_teslalongimpl_1210 (janpoo 12/10 22:38:30 'B', 22:56:09): openpilot longitudinal during TACC is offered like the stock lines below
         # (alpha, off by default: KovaLink 'openpilot longitudinal control', saved in P, from the next start), panda param 4 + 1
         # KOVA kova_teslalongimpl_1210: 콤마 종방향(TACC 동안 가감속도 콤마) — 아래 순정 세 줄과 같은 꼴(알파·기본 꺼짐·P 저장·다음 시동), 판다 4+1
-        # KOVA kova_modelyl_1218: not on a steering only platform (the Model Y L): no setting, no openpilot longitudinal, no panda + 1 even
-        # with the setting saved on. KOVA kova_modelyl_1218: Y L 은 설정 칸·콤마 종방향·판다 +1 없음(저장 값이 켬이어도)
-        lateral_only = candidate in GEN2_LATERAL_ONLY_PLATFORMS
-        ret.alphaLongitudinalAvailable = not lateral_only
-        if alpha_long and not lateral_only:
+        ret.alphaLongitudinalAvailable = True
+        if alpha_long:
           ret.openpilotLongitudinalControl = True
           ret.safetyConfigs[0].safetyParam |= TeslaSafetyFlags.LONG_CONTROL.value
         # KOVA kova_teslasoftovimpl_1211 (janpoo 12/11 16:02 요청·17:59:29 승인 ①B ②B ③A ④ ⑤A): a driver steering override

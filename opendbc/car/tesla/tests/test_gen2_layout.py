@@ -210,13 +210,17 @@ class TestTeslaGen2Layout(unittest.TestCase):
           # 'B'): the control path drives with the Model Y L's own 3.040 m again (2.890 m in kova_modelyl_1218), the pinned value before.
           # KOVA kova_modelyl_1218: 기대값 — Gen2 지문(버스 1 포함)이면 제어 길(대시캠 아님·tesla 12), Gen1 은 그대로. 종방향 두 줄 그대로
           # KOVA kova_modelyl_1218_b: 축거는 두 지문 모두 3.040(앞 일 2.890 → 바탕 기대값으로)
+          # KOVA kova_modelyl_1218_b (장푸님 12/18 07:41:45 글 1583252893199372391 'Y에서 되는 기능은 모두 동일하게 허용'): pinned no openpilot
+          # longitudinal on the control path -> the HW4.5's (the setting offered, + 1 with it on); the Gen1 fingerprint stays receive only.
+          # KOVA kova_modelyl_1218_b: 기대값 제어 길 종방향 못 함 → HW4.5 와 같음(설정 칸·켬이면 콤마 종방향·판다 +1), Gen1 은 그대로
           control = 0x399 in fingerprint[CANBUS.autopilot_party]
           self.assertAlmostEqual(CP.wheelbase, 3.040, places=3)
           self.assertEqual(CP.dashcamOnly, not control)
-          self.assertFalse(CP.alphaLongitudinalAvailable)
-          self.assertFalse(CP.openpilotLongitudinalControl)
+          self.assertEqual(CP.alphaLongitudinalAvailable, control)
+          self.assertEqual(CP.openpilotLongitudinalControl, control and alpha_long)
           self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs],
-                           [(SafetyModel.tesla, TeslaSafetyFlags.GEN2_LAYOUT | TeslaSafetyFlags.GEN2_STEER_PAUSE)] if control else
+                           [(SafetyModel.tesla, TeslaSafetyFlags.GEN2_LAYOUT | TeslaSafetyFlags.GEN2_STEER_PAUSE |
+                             (TeslaSafetyFlags.LONG_CONTROL if alpha_long else 0))] if control else
                            [(SafetyModel.noOutput, 0)])
           parsers = CarInterface.CarState.get_can_parsers(CP)
           self.assertEqual(Bus.adas in parsers, 0x399 in fingerprint[CANBUS.autopilot_party])

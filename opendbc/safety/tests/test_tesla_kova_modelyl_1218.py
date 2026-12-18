@@ -2,20 +2,23 @@
 """KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 글 1583222031434915992 'YL 도 활성해줘', 05:50:10 글 1583224815521763551 'B'): panda tesla.h
 with the Tesla Model Y L CarParams (no panda C change). The panda param and the panda flags are taken from the Model Y L CarParams opendbc
 makes (CarInterface.get_params, the car's flag judgements) - no number written by hand.
-- the param is the HW4.5 one with openpilot longitudinal off (Gen2 layout + steering pause), also with the setting saved on: never + 1.
-- O1: no DAS_control acceleration (only acc_state 13 with the inactive accel values), with and without controls allowed.
+KOVA kova_modelyl_1218_b (장푸님 12/18 07:41:45 글 1583252893199372391 'Y에서 되는 기능은 모두 동일하게 허용'): the Model Y L CarParams give
+the HW4.5 param and flags now (12, + 1 with openpilot longitudinal; the automatic cruise and vibration flags), so panda - the same C code -
+acts the same on both; kova_modelyl_1218 pinned the Model Y L never + 1 and without flags (test names kept).
+- the param is the HW4.5 one (Gen2 layout + steering pause, + 1 with the setting saved on), the flags the HW4.5 ones.
+- O1: without openpilot longitudinal no DAS_control acceleration (only acc_state 13 with the inactive accel values), with and without
+  controls allowed; with it the acceleration goes through while controls are allowed - the Model Y L and the HW4.5 alike.
 - the angle limits are the HW4.5 ones (the same commands at the same speeds are let through or blocked alike).
-- O7, what panda cannot tell apart: the stock cruise cancel 13 goes through on the Model Y L param (only the car controller keeps the Model
-  Y L from sending it); the 0x3C2 press follows only the host flag (the Model Y L flags have none: blocked; the flag set by hand: through,
-  as on the HW4.5).
+- O7, what panda cannot tell apart: the stock cruise cancel 13 goes through on the Gen2 param (the car controllers send it alike now); the
+  0x3C2 press follows the host flag (the Model Y L CarParams flags have it as the HW4.5 ones: through; without the flag: blocked on both).
 - R1, panda side, from openpilot steering (TACC ENABLED, controls allowed, ANGLE through): (1) ENABLED -> STANDBY (2) ENABLED -> PRE_CANCEL ->
-  STANDBY (3) the right wheel press on bus 1 (panda does not read it without the automatic cruise flag) then TACC off: controls allowed
-  false at the first DI_state out of the engaged set and ANGLE blocked from then (NONE still through), PRE_CANCEL counts as engaged;
-  (4) openpilot off first with TACC still ENABLED: controls stay allowed and ANGLE goes through until the heartbeat check (openpilot not
-  engaged) ends them at its third call; the HW4.5 param the same (control).
-KOVA kova_modelyl_1218: 판다 tesla.h × Y L CarParams(판다 C 고침 0) — param = HW4.5 종방향 끔 값, 켬 저장에도 +1 없음 · O1 가감속 거부 · 각 한계 HW4.5 와 같음 ·
-O7 0x2B9 13 허락·0x3C2 는 호스트 비트에만 · R1 ①②③ 켜짐 집합 밖 첫 0x286 에 허락 거짓·그 뒤 ANGLE 막힘(PRE_CANCEL 은 켜짐) · ④ TACC 남음 = 허락 유지,
-heartbeat 검사 세 번째에 꺼짐 · HW4.5 param 같음."""
+  STANDBY (3) the right wheel press on bus 1 then TACC off: controls allowed false at the first DI_state out of the engaged set and ANGLE
+  blocked from then (NONE still through), PRE_CANCEL counts as engaged; (4) openpilot off first with TACC still ENABLED: controls stay
+  allowed and ANGLE goes through until the heartbeat check (openpilot not engaged) ends them at its third call; the HW4.5 param the same.
+KOVA kova_modelyl_1218_b: 판다 tesla.h × Y L CarParams(판다 C 고침 0) — Y L 이 내는 param·비트 = HW4.5(12, 켬이면 13, 자동 크루즈·진동 비트) →
+판다 동작 둘 다 같음 · O1 종방향 끔 = 가감속 거부, 켬 = 허락 있을 때 통과 · 각 한계 HW4.5 와 같음 · O7 0x2B9 13 통과·0x3C2 는 호스트 비트(Y L 도 있음) ·
+R1 ①②③ 켜짐 집합 밖 첫 0x286 에 허락 거짓·그 뒤 ANGLE 막힘(PRE_CANCEL 은 켜짐) · ④ TACC 남음 = 허락 유지, heartbeat 검사 세 번째에 꺼짐 ·
+시험 이름은 앞 일 그대로."""
 import unittest
 
 from opendbc.car.structs import CarParams
@@ -58,7 +61,9 @@ def panda_flags(CP) -> int:
 YL_CP = car_params(CAR.TESLA_MODEL_Y_L)
 YL_PARAM = panda_param(YL_CP)
 YL_FLAGS = panda_flags(YL_CP)
+YL_LONG_PARAM = panda_param(car_params(CAR.TESLA_MODEL_Y_L, alpha_long=True))
 HW45_PARAM = panda_param(car_params(CAR.TESLA_MODEL_Y_HW45))
+HW45_FLAGS = panda_flags(car_params(CAR.TESLA_MODEL_Y_HW45))
 HW45_LONG_PARAM = panda_param(car_params(CAR.TESLA_MODEL_Y_HW45, alpha_long=True))
 
 
@@ -89,16 +94,22 @@ class TestTeslaModelYLPanda(TeslaHW45AutoCruisePandaBase):
     self.assertTrue(self._tx(self._angle(0, ANGLE)))
 
   def test_param_is_the_hw45_one_without_longitudinal(self):
+    # KOVA kova_modelyl_1218_b (장푸님 12/18 07:41:45 글 1583252893199372391): pinned the Model Y L never + 1 and without flags -> the HW4.5
+    # param with the setting off and on and the HW4.5 flags (the name stays). KOVA kova_modelyl_1218_b: 기대값 +1·비트 없음 → HW4.5 와 같음
     self.assertEqual(YL_PARAM, HW45_PARAM)
-    self.assertEqual(YL_PARAM, panda_param(car_params(CAR.TESLA_MODEL_Y_L, alpha_long=True)))  # the setting saved on: the same
+    self.assertEqual(YL_LONG_PARAM, HW45_LONG_PARAM)  # the setting saved on: + 1 as on the HW4.5
     self.assertEqual(YL_PARAM & TeslaSafetyFlags.LONG_CONTROL, 0)
     self.assertEqual(YL_PARAM, TeslaSafetyFlags.GEN2_LAYOUT | TeslaSafetyFlags.GEN2_STEER_PAUSE)
     self.assertEqual(HW45_LONG_PARAM, HW45_PARAM | TeslaSafetyFlags.LONG_CONTROL)  # the HW4.5 with the setting: + 1 as before
-    self.assertEqual(YL_FLAGS, 0)
+    self.assertEqual(YL_FLAGS, HW45_FLAGS)
+    self.assertEqual(YL_FLAGS, ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE | ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC)
     self.assertEqual(self.safety.get_current_safety_param(), YL_PARAM)
     self.assertEqual(self.safety.get_rx_checks_len(), 8)
 
   def test_o1_no_acceleration(self):
+    # KOVA kova_modelyl_1218_b (장푸님 12/18 07:41:45 글 1583252893199372391): the Model Y L without the setting as before (no acceleration);
+    # pinned the HW4.5 with openpilot longitudinal as the only one to take it -> the Model Y L with the setting too (the name stays).
+    # KOVA kova_modelyl_1218_b: 기대값 가감속은 HW4.5 종방향 켬만 → Y L 종방향 켬도 같이 통과
     for allowed in (False, True):
       with self.subTest(allowed=allowed):
         self._start()
@@ -106,13 +117,15 @@ class TestTeslaModelYLPanda(TeslaHW45AutoCruisePandaBase):
         self.assertFalse(self._tx(self._long(4, -1.0, 1.0)))  # ACC_ON with acceleration
         self.assertFalse(self._tx(self._long(4)))             # ACC_ON at the inactive values
         self.assertFalse(self._tx(self._long(13, -1.0, 0.0)))  # cancel with acceleration
-    # positive control: the HW4.5 with openpilot longitudinal takes the same frame while controls are allowed
-    self._start(HW45_LONG_PARAM)
-    self.safety.set_controls_allowed(True)
-    self.assertTrue(self._tx(self._long(4, -1.0, 1.0)))
+    # the Model Y L and the HW4.5 with openpilot longitudinal take the same frame while controls are allowed
+    for param in (YL_LONG_PARAM, HW45_LONG_PARAM):
+      with self.subTest(param=param):
+        self._start(param)
+        self.safety.set_controls_allowed(True)
+        self.assertTrue(self._tx(self._long(4, -1.0, 1.0)))
 
   def test_o7_cancel_goes_through(self):
-    # panda lets the cancel through on the Model Y L param: blocking it is the car controller's (one host layer)
+    # panda lets the cancel through on the Gen2 param (the Model Y L and the HW4.5 car controllers send it alike now)
     for allowed in (False, True):
       with self.subTest(allowed=allowed):
         self._start()
@@ -120,14 +133,17 @@ class TestTeslaModelYLPanda(TeslaHW45AutoCruisePandaBase):
         self.assertTrue(self._tx(self._long(13)))
 
   def test_o7_wheel_press_follows_the_host_flag(self):
-    self._start()
-    self._ready()
-    self.assertFalse(self._press())  # the Model Y L flags: no automatic cruise flag
-    for param in (YL_PARAM, HW45_PARAM):
-      with self.subTest(param=param):
-        self._start(param, ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE)  # the flag set by hand: panda cannot tell the cars apart
+    # KOVA kova_modelyl_1218_b (장푸님 12/18 07:41:45 글 1583252893199372391): pinned the Model Y L flags without the automatic cruise
+    # flag (press blocked) -> its flags are the HW4.5 ones (press through); without the flag blocked on both (the name stays).
+    # KOVA kova_modelyl_1218_b: 기대값 Y L 비트 없음(누름 거부) → HW4.5 와 같은 비트(통과), 비트 없으면 둘 다 거부
+    for param, flags in ((YL_PARAM, YL_FLAGS), (HW45_PARAM, HW45_FLAGS)):
+      with self.subTest(param=param, flags=flags):
+        self._start(param, flags)
         self._ready()
         self.assertTrue(self._press())
+        self._start(param, 0)
+        self._ready()
+        self.assertFalse(self._press())
 
   def test_angle_limits_are_the_hw45_ones(self):
     def run(param):

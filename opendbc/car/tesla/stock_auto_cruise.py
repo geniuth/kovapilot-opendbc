@@ -31,7 +31,6 @@ the speed at the release; MIN_SPEED and the other conditions are read then. KOVA
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.kova_flags import kova_flags
 from opendbc.car.tesla.values import CANBUS, TeslaKovaFlags, TeslaSafetyFlags
-from opendbc.car.tesla.values import gen2_lateral_only  # KOVA kova_modelyl_1218
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 GearShifter = structs.CarState.GearShifter
@@ -54,10 +53,9 @@ WHEEL_RELEASE_CANCEL_NS = 350_000_000
 
 def tesla_auto_cruise_supported(CP) -> bool:
   flags = kova_flags(CP)
-  # KOVA kova_modelyl_1218 (장푸님 12/18 05:50:10 'B'): not on a steering only platform (the Model Y L). KOVA kova_modelyl_1218: Y L 은 지원 안 함
   return bool(CP.brand == "tesla" and flags & TeslaKovaFlags.GEN2_LAYOUT and flags & TeslaKovaFlags.GEN2_VEHICLE_BUS and
               not CP.dashcamOnly and CP.pcmCruise and len(CP.safetyConfigs) > 0 and
-              CP.safetyConfigs[-1].safetyParam & TeslaSafetyFlags.GEN2_LAYOUT and not gen2_lateral_only(CP))
+              CP.safetyConfigs[-1].safetyParam & TeslaSafetyFlags.GEN2_LAYOUT)
 
 
 def tesla_auto_cruise_enabled(CP) -> bool:

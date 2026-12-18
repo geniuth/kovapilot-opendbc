@@ -1,23 +1,24 @@
 """KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 글 1583222031434915992 'YL 도 활성해줘', 05:50:10 글 1583224815521763551 'B'): the Tesla
-Model Y L control path, step 1 'B' (openpilot steering with the stock TACC, the rest off on the Model Y L only), car side.
-- (a) a complete Gen2 layout with vehicle CAN (bus 1 0x3F5) and the Model Y L EPS firmware: panda tesla 4 + 8, not dashcam, no openpilot
-  longitudinal (no setting, no + 1 also with the setting saved on), the Model Y L's own vehicle model (kova_modelyl_1218_b: 3.040 m and
-  the steer ratio candidate 13.31, HW4.5 control-path values in the other fields; kova_modelyl_1218 had the HW4.5 one field by field);
-  without bus 1, with a missing message or the Gen1 layout receive only as before (3.040 m, 12.0, dashcam, noOutput).
-- the Model Y L only mark: GEN2_LATERAL_ONLY_PLATFORMS and GEN2_CONTROL_VEHICLE_MODEL hold the Model Y L only, every kovaFlags value stays.
+Model Y L control path, car side. KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12 글 1583245208575807642·07:25:42 글 1583248854281887806 'B',
+07:41:45 글 1583252893199372391 'YL도 Y와 같은 hw45 … Y에서 되는 기능은 모두 동일하게 허용'): the Model Y L's own vehicle model, and
+everything else the HW4.5's (kova_modelyl_1218 kept the features off on it: those tests now show the Model Y L = the HW4.5, names kept).
+- (a) a complete Gen2 layout with vehicle CAN (bus 1 0x3F5) and the Model Y L EPS firmware: the HW4.5 control-path CarParams (panda tesla
+  4 + 8, + 1 with openpilot longitudinal; not dashcam; the openpilot longitudinal setting) but for the Model Y L's own vehicle model (3.040 m
+  and the steer ratio candidate 13.31, the HW4.5 control-path values in the other fields); without bus 1, with a missing message or the
+  Gen1 layout receive only as before (3.040 m, 12.0, dashcam, noOutput).
+- the marks: GEN2_CONTROL_VEHICLE_MODEL holds the Model Y L only, the steering only names of kova_modelyl_1218 are gone, every kovaFlags
+  value stays.
 - DI_speed SNA (4095) keeps the last valid speed on the Model Y L as on the HW4.5 (the regular Model Y still reads it raw).
-- O1 O2 O4 O6 with the inputs that turn them on (the panda flags forced on as if the settings were on; TACC on with openpilot off = cancel;
-  the accelerator release for the automatic cruise; a lane departure; a wheel press with openpilot longitudinal asked for): the Model Y L
-  sends DAS_steeringControl 0x488 and APS_eacMonitor 0x27D only (no 0x2B9, no 0x3C2, vibration bit 0), and those frames are the HW4.5's
-  byte for byte where the vibration is not asked; the HW4.5 with the same inputs as before (0x2B9 13, the press, the vibration) - positive control.
+- the scene with the inputs that turn the features on (the panda flags forced on as if the settings were on; TACC on with openpilot off =
+  cancel; the accelerator release for the automatic cruise; a lane departure; a wheel press with openpilot longitudinal asked for): the
+  Model Y L sends what the HW4.5 sends, byte for byte (0x2B9 13, the 0x3C2 press, the vibration); the HW4.5 as before - positive control.
 - the host angle limits (car controller vehicle model) of the Model Y L are the HW4.5's.
-- KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12 글 1583245208575807642·07:25:42 글 1583248854281887806 'B'): the steer ratio candidate
-  (14 x 2.890 / 3.040 to two decimals), the slip factors (panda constant = the limits' vehicle model = the HW4.5 control path; the Model Y L
-  one from 3.040 m), the curvature to angle relation against the HW4.5 control path (the same at low speed, the slip factor difference
-  at speed) and the steering frames do not depend on the Model Y L vehicle model (the limits are the safety vehicle model).
-KOVA kova_modelyl_1218: Y L 제어 길 1단계 B 차 쪽 — 제어 길 CarParams(tesla 12·대시캠 아님·종방향 칸·비트 0)·차량 모델(_b: Y L 제원 3.040 + 조향비 후보 13.31)·
-버스 1 없음/빠짐/Gen1 = 수신만 · 표시 Y L 만·kovaFlags 그대로 · SNA · O1·O2·O4·O6 = Y L 은 0x488·0x27D 만(진동 0, 그 장은 HW4.5 와 바이트까지 같음),
-같은 입력 HW4.5 는 지금처럼 · 호스트 각 한계 같음 · _b: 13.31·미끄럼 계수·굽음↔각 관계·차량 모델과 상관없는 조향 장."""
+- kova_modelyl_1218_b: the steer ratio candidate (14 x 2.890 / 3.040 to two decimals), the slip factors (panda constant = the limits'
+  vehicle model = the HW4.5 control path; the Model Y L one from 3.040 m), the curvature to angle relation against the HW4.5 control path
+  (the same at low speed, the slip factor difference at speed) and the steering frames do not depend on the Model Y L vehicle model.
+KOVA kova_modelyl_1218_b: Y L 제어 길 차 쪽 — CarParams = HW4.5 제어 길(tesla 12·종방향 켬 +1·대시캠 아님·종방향 칸), 차량 모델만 Y L 제원(3.040 + 13.31) ·
+버스 1 없음/빠짐/Gen1 = 수신만 · 조향만 이름 없음·kovaFlags 그대로 · SNA · 같은 장면 Y L 송신 = HW4.5 송신(바이트까지) · 호스트 각 한계 같음 ·
+13.31·미끄럼 계수·굽음↔각 관계·차량 모델과 상관없는 조향 장. 시험 이름은 앞 일 그대로(차단 기대 → Y L = HW4.5)."""
 import unittest
 
 from opendbc.car import structs
@@ -25,6 +26,7 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.lateral import apply_steer_angle_limits_vm
 from opendbc.car.structs import CarParams
+from opendbc.car.tesla import values as tesla_values
 from opendbc.car.tesla.carcontroller import get_gen2_safety_CP, get_safety_CP
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.stock_auto_cruise import IDLE_FRAME, PRESS_FRAME, SWC_ADDR, tesla_auto_cruise_enabled, tesla_auto_cruise_supported
@@ -33,9 +35,8 @@ from opendbc.car.tesla.tests.test_gen2_layout import CLOSED_DOORS, SAFETY_HEADER
 from opendbc.car.tesla.tests.test_tesla_hw45_auto_cruise_1211 import STEP_NS, SWITCH, Car
 from opendbc.car.tesla.tests.test_tesla_hw45_long_1210 import das_control, flat
 from opendbc.car.tesla.values import (CANBUS, CAR, DI_SPEED_SNA_KPH, GEN2_CONTROL_PLATFORMS, GEN2_CONTROL_VEHICLE_MODEL,
-                                      GEN2_LATERAL_ONLY_PLATFORMS, GEN2_LATERAL_ONLY_TX, GEN2_RECEIVE_PLATFORMS, GEN2_REQUIRED_MSGS,
-                                      HW45_GEN2_STEER_RATIO, KOVA_PLATFORM_FLAGS, YL_GEN2_STEER_RATIO, CarControllerParams, TeslaKovaFlags,
-                                      TeslaSafetyFlags, gen2_lateral_only)
+                                      GEN2_RECEIVE_PLATFORMS, GEN2_REQUIRED_MSGS, HW45_GEN2_STEER_RATIO, KOVA_PLATFORM_FLAGS,
+                                      YL_GEN2_STEER_RATIO, CarControllerParams, TeslaKovaFlags, TeslaSafetyFlags)
 from opendbc.car.vehicle_model import VehicleModel, calc_slip_factor
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
@@ -81,14 +82,21 @@ class TestModelYLParams(unittest.TestCase):
     self.assertEqual(match_fw_to_car(yl_fw(), "", log=False), (True, {YL}))
 
   def test_control_path(self):
+    # KOVA kova_modelyl_1218_b (장푸님 12/18 07:41:45 글 1583252893199372391): pinned no openpilot longitudinal on the Model Y L (no setting,
+    # no + 1 with it saved on) -> the HW4.5's: the setting offered, openpilot longitudinal and panda + 1 when it is on.
+    # KOVA kova_modelyl_1218_b: 기대값 Y L 종방향 없음 → HW4.5 와 같음(설정 칸·켬이면 콤마 종방향·판다 +1)
     for alpha_long in (False, True):
       with self.subTest(alpha_long=alpha_long):
-        CP = params(YL, alpha_long=alpha_long)
-        self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs], [(SafetyModel.tesla, CONTROL_PARAM)])
-        self.assertEqual(CP.safetyConfigs[0].safetyParam & TeslaSafetyFlags.LONG_CONTROL, 0)
+        CP, hw45 = params(YL, alpha_long=alpha_long), params(HW45, alpha_long=alpha_long)
+        long_bit = int(TeslaSafetyFlags.LONG_CONTROL) if alpha_long else 0
+        self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs], [(SafetyModel.tesla, CONTROL_PARAM | long_bit)])
+        self.assertEqual([(c.safetyModel, c.safetyParam) for c in CP.safetyConfigs],
+                         [(c.safetyModel, c.safetyParam) for c in hw45.safetyConfigs])
         self.assertFalse(CP.dashcamOnly)
-        self.assertFalse(CP.alphaLongitudinalAvailable)
-        self.assertFalse(CP.openpilotLongitudinalControl)
+        self.assertTrue(CP.alphaLongitudinalAvailable)
+        self.assertEqual(CP.openpilotLongitudinalControl, alpha_long)
+        self.assertEqual((CP.alphaLongitudinalAvailable, CP.openpilotLongitudinalControl),
+                         (hw45.alphaLongitudinalAvailable, hw45.openpilotLongitudinalControl))
         self.assertTrue(CP.pcmCruise)
         self.assertTrue(CP.radarUnavailable)
         self.assertEqual(CP.kovaFlags, GEN2_KOVA)
@@ -132,14 +140,14 @@ class TestModelYLParams(unittest.TestCase):
 
   def test_only_these_fields_differ_from_the_hw45(self):
     # KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12·07:25:42 'B'): pinned {carFingerprint, alphaLongitudinalAvailable} (+ the
-    # longitudinal two) -> + the Model Y L's own vehicle model fields (OWN_MODEL_FIELDS). KOVA kova_modelyl_1218_b: + Y L 제원 칸 넷
-    own = set(OWN_MODEL_FIELDS)
-    for alpha_long, expected in ((False, {"carFingerprint", "alphaLongitudinalAvailable"} | own),
-                                 (True, {"carFingerprint", "alphaLongitudinalAvailable", "openpilotLongitudinalControl", "safetyConfigs"} | own)):
+    # longitudinal two) -> + the Model Y L's own vehicle model fields (OWN_MODEL_FIELDS); 07:41:45 글 1583252893199372391: the longitudinal
+    # fields are the HW4.5's now -> {carFingerprint} + OWN_MODEL_FIELDS with the setting off and on.
+    # KOVA kova_modelyl_1218_b: 다른 칸 = carFingerprint + Y L 제원 칸 넷(종방향 칸은 이제 HW4.5 와 같음)
+    for alpha_long in (False, True):
       with self.subTest(alpha_long=alpha_long):
         yl, hw45 = flat(params(YL, alpha_long=alpha_long).to_dict()), flat(params(HW45, alpha_long=alpha_long).to_dict())
         self.assertEqual(set(yl), set(hw45))
-        self.assertEqual({k for k in yl if yl[k] != hw45[k]}, expected)
+        self.assertEqual({k for k in yl if yl[k] != hw45[k]}, {"carFingerprint"} | set(OWN_MODEL_FIELDS))
 
   def test_receive_only_otherwise(self):
     cases = [("gen1", gen1_fingerprint())]
@@ -168,35 +176,40 @@ class TestModelYLParams(unittest.TestCase):
           self.assertFalse(CP.alphaLongitudinalAvailable or CP.openpilotLongitudinalControl)
 
   def test_marks_only_on_the_model_y_l(self):
-    self.assertEqual(GEN2_LATERAL_ONLY_PLATFORMS, frozenset((YL,)))
+    # KOVA kova_modelyl_1218_b (장푸님 12/18 07:41:45 글 1583252893199372391): pinned the steering only marks on the Model Y L
+    # (GEN2_LATERAL_ONLY_PLATFORMS, GEN2_LATERAL_ONLY_TX, gen2_lateral_only) -> they are gone; the vehicle model mark stays the Model Y L only.
+    # KOVA kova_modelyl_1218_b: 기대값 조향만 표시(Y L) → 없음, 차량 모델 칸은 Y L 하나 그대로
+    for name in ("GEN2_LATERAL_ONLY_PLATFORMS", "GEN2_LATERAL_ONLY_TX", "gen2_lateral_only"):
+      self.assertFalse(hasattr(tesla_values, name), name)
     self.assertEqual(set(GEN2_CONTROL_VEHICLE_MODEL), {YL})
     # KOVA kova_modelyl_1218_b (장푸님 12/18 07:11:12·07:25:42 'B'): pinned the HW4.5 specs with steer ratio 14 -> the Model Y L specs with
     # the steer ratio candidate. KOVA kova_modelyl_1218_b: 기대값 HW4.5 제원 + 14 → Y L 제원 + 13.31
     self.assertEqual(GEN2_CONTROL_VEHICLE_MODEL[YL], YL.config.specs.override(steerRatio=YL_GEN2_STEER_RATIO))
     self.assertEqual(GEN2_CONTROL_PLATFORMS, frozenset((HW45, YL)))
     self.assertEqual(GEN2_RECEIVE_PLATFORMS, frozenset((HW45, YL)))
-    self.assertEqual(GEN2_LATERAL_ONLY_TX, ((STEERING_CONTROL, CANBUS.party), (EAC_MONITOR, CANBUS.party)))
     # every kovaFlags value as before: the platform flags, and the Model Y L ones equal the HW4.5 ones for the same CAN
     self.assertEqual(KOVA_PLATFORM_FLAGS, {HW45: TeslaKovaFlags.PASSIVE_ONLY, YL: TeslaKovaFlags.PASSIVE_ONLY})
     for fingerprint in (gen1_fingerprint(), gen2_fingerprint()):
       self.assertEqual(params(YL, fingerprint).kovaFlags, params(HW45, fingerprint).kovaFlags)
-    self.assertTrue(gen2_lateral_only(params(YL)))
-    self.assertTrue(gen2_lateral_only(params(YL, gen1_fingerprint())))
-    for CP in (params(HW45), params(CAR.TESLA_MODEL_Y, gen1_fingerprint()), structs.CarParams(), object()):
-      self.assertFalse(gen2_lateral_only(CP))
 
   def test_auto_cruise_and_vibration_not_supported(self):
+    # KOVA kova_modelyl_1218_b (장푸님 12/18 07:41:45 글 1583252893199372391): pinned the automatic cruise and the vibration unsupported
+    # on the Model Y L -> supported as on the HW4.5 (the name stays). KOVA kova_modelyl_1218_b: 기대값 Y L 지원 안 함 → HW4.5 와 같이 지원
     for alpha_long in (False, True):
       with self.subTest(alpha_long=alpha_long):
         yl, hw45 = params(YL, alpha_long=alpha_long), params(HW45, alpha_long=alpha_long)
         yl.alternativeExperience = hw45.alternativeExperience = TESLA_FLAGS  # as if card had set them (the settings on)
-        self.assertFalse(tesla_auto_cruise_supported(yl) or tesla_auto_cruise_enabled(yl) or lane_departure_haptic_supported(yl))
-        self.assertTrue(tesla_auto_cruise_supported(hw45) and tesla_auto_cruise_enabled(hw45) and lane_departure_haptic_supported(hw45))
+        for judge in (tesla_auto_cruise_supported, tesla_auto_cruise_enabled, lane_departure_haptic_supported):
+          self.assertTrue(judge(yl) and judge(hw45), judge.__name__)
         CC_yl, CC_hw45 = CarInterface(yl).CC, CarInterface(hw45).CC
-        self.assertIsNone(CC_yl.auto_cruise_controller())
-        self.assertFalse(CC_yl.lane_departure_haptic_enabled())
+        self.assertIsNotNone(CC_yl.auto_cruise_controller())
+        self.assertTrue(CC_yl.lane_departure_haptic_enabled())
         self.assertIsNotNone(CC_hw45.auto_cruise_controller())
         self.assertTrue(CC_hw45.lane_departure_haptic_enabled())
+        no_flags = params(YL, alpha_long=alpha_long)  # the settings off (card sets no flag): the same as the HW4.5 without them
+        self.assertTrue(tesla_auto_cruise_supported(no_flags) and not tesla_auto_cruise_enabled(no_flags))
+        self.assertIsNone(CarInterface(no_flags).CC.auto_cruise_controller())
+        self.assertFalse(CarInterface(no_flags).CC.lane_departure_haptic_enabled())
 
   def test_host_angle_limits_are_the_hw45_ones(self):
     yl, hw45 = CarInterface(params(YL)).CC, CarInterface(params(HW45)).CC
@@ -285,15 +298,27 @@ def of(sends, *, phase=None, addr=None):
 
 class TestModelYLSends(unittest.TestCase):
   def test_steering_frames_only(self):
+    # KOVA kova_modelyl_1218_b (장푸님 12/18 07:41:45 글 1583252893199372391): pinned the Model Y L to 0x488 and 0x27D only (no 0x2B9, no
+    # 0x3C2, vibration 0) -> it sends what the HW4.5 sends for the same scene (the name stays): the stock cruise cancel 13, the press at the
+    # accelerator release, the vibration while it departs, openpilot longitudinal with the setting on.
+    # KOVA kova_modelyl_1218_b: 기대값 Y L 조향 장만 → 같은 장면에 HW4.5 와 같은 장(13·누름·진동·켬이면 콤마 종방향)
     for alpha_long in (False, True):
       with self.subTest(alpha_long=alpha_long):
-        yl = SendCar(YL, alpha_long).scenario()
-        self.assertEqual({(addr, bus) for _, addr, _, bus in yl}, set(GEN2_LATERAL_ONLY_TX))
-        self.assertTrue(all(haptic_bit(dat) == 0 for _, _, dat, _ in of(yl, addr=STEERING_CONTROL)))
+        yl, hw45 = SendCar(YL, alpha_long).scenario(), SendCar(HW45, alpha_long).scenario()
+        self.assertEqual({(addr, bus) for _, addr, _, bus in yl}, {(addr, bus) for _, addr, _, bus in hw45})
+        self.assertTrue(all(haptic_bit(dat) == 1 for _, _, dat, _ in of(yl, phase="depart", addr=STEERING_CONTROL)))
         self.assertTrue(all(control_type(dat) == 1 for _, _, dat, _ in of(yl, phase="engaged", addr=STEERING_CONTROL)))
         self.assertTrue(all(control_type(dat) == 0 for _, _, dat, _ in of(yl, phase="cancel", addr=STEERING_CONTROL)))
         self.assertEqual(len(of(yl, addr=STEERING_CONTROL)), 340)  # 6.8 s at 100 Hz, every 2nd update
         self.assertEqual(len(of(yl, addr=EAC_MONITOR)), 68)        # every 10th update
+        self.assertEqual({das_control(dat)[0] for _, _, dat, _ in of(yl, phase="cancel", addr=DAS_CONTROL)}, {ACC_CANCEL})
+        if alpha_long:
+          self.assertEqual(len(of(yl, phase="engaged", addr=DAS_CONTROL)), 25)
+        else:
+          self.assertEqual({(addr, bus) for _, addr, _, bus in yl},
+                           {(STEERING_CONTROL, CANBUS.party), (EAC_MONITOR, CANBUS.party), (DAS_CONTROL, CANBUS.party),
+                            (SWC_ADDR, CANBUS.vehicle)})
+          self.assertEqual([(dat, bus) for _, _, dat, bus in of(yl, addr=SWC_ADDR)], [(PRESS_FRAME, CANBUS.vehicle)])
 
   def test_hw45_same_inputs_as_before(self):
     # positive control: the inputs turn the features on on the HW4.5
@@ -313,18 +338,15 @@ class TestModelYLSends(unittest.TestCase):
     self.assertIn(ACC_CANCEL, {das_control(dat)[0] for _, _, dat, _ in of(hw45_long, phase="wheel_release", addr=DAS_CONTROL)})
 
   def test_model_y_l_steering_frames_are_the_hw45_ones(self):
-    # the 0x488 and 0x27D the Model Y L sends are the HW4.5's byte for byte, but for the vibration the HW4.5 adds while it departs
+    # KOVA kova_modelyl_1218_b (장푸님 12/18 07:41:45 글 1583252893199372391): pinned 0x488 and 0x27D the HW4.5's but the vibration bit ->
+    # every frame the Model Y L sends is the HW4.5's byte for byte, in every phase, the vibration too (the name stays).
+    # KOVA kova_modelyl_1218_b: 기대값 진동 빼고 같음 → 모든 장·모든 때 HW4.5 와 바이트까지 같음
     for alpha_long in (False, True):
       with self.subTest(alpha_long=alpha_long):
         yl, hw45 = SendCar(YL, alpha_long).scenario(), SendCar(HW45, alpha_long).scenario()
-        for phase in ("standby", "gas", "release", "cancel", "engaged", "wheel", "wheel_release", "off"):
-          for addr in (STEERING_CONTROL, EAC_MONITOR):
-            self.assertEqual(of(yl, phase=phase, addr=addr), of(hw45, phase=phase, addr=addr), (phase, hex(addr)))
-        depart_yl = [dat for _, _, dat, _ in of(yl, phase="depart", addr=STEERING_CONTROL)]
-        depart_hw45 = [dat for _, _, dat, _ in of(hw45, phase="depart", addr=STEERING_CONTROL)]
-        self.assertEqual(len(depart_yl), len(depart_hw45))
-        for a, b in zip(depart_yl, depart_hw45, strict=True):
-          self.assertEqual((a[0] & 0x7F, a[1], a[2]), (b[0] & 0x7F, b[1], b[2]))  # only the vibration bit (and the checksum) differ
+        for phase in ("standby", "gas", "release", "cancel", "engaged", "depart", "wheel", "wheel_release", "off"):
+          self.assertEqual(of(yl, phase=phase), of(hw45, phase=phase), phase)
+        self.assertEqual(yl, hw45)
 
 
 class RequestCar(Car):

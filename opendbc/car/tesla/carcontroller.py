@@ -17,7 +17,6 @@ from opendbc.car.tesla.stock_auto_cruise import SWC_ADDR, TeslaAutoCruise, tesla
 from opendbc.car.tesla.values import CANBUS  # KOVA kova_teslaautocruiseimpl_1211
 from opendbc.car.tesla.teslacan import lane_departure_haptic_supported  # KOVA kova_teslasettingsimpl_1212
 from opendbc.safety import ALTERNATIVE_EXPERIENCE  # KOVA kova_teslasettingsimpl_1212
-from opendbc.car.tesla.values import GEN2_LATERAL_ONLY_TX, gen2_lateral_only  # KOVA kova_modelyl_1218
 
 
 def get_safety_CP():
@@ -80,9 +79,6 @@ class CarController(CarControllerBase):
     # alternativeExperience after the controller exists), like the Hyundai carcontroller
     # KOVA kova_teslasettingsimpl_1212: 차선 이탈 진동 비트(Gen2 만) — 처음 쓸 때 읽음(host 가 컨트롤러를 만든 뒤 비트를 넣음, 현대와 같은 꼴)
     self.lane_departure_haptic = None
-    # KOVA kova_modelyl_1218 (장푸님 12/18 05:50:10 'B'): a steering only platform (values.GEN2_LATERAL_ONLY_PLATFORMS, the Model Y L) sends
-    # GEN2_LATERAL_ONLY_TX only (end of update). KOVA kova_modelyl_1218: Y L 은 조향 장(0x488·0x27D)만 보냄(update 끝)
-    self.gen2_lateral_only = gen2_lateral_only(CP)
 
   def lane_departure_haptic_enabled(self):
     """KOVA kova_teslasettingsimpl_1212: ALTERNATIVE_EXPERIENCE.LANE_DEPARTURE_HAPTIC on the Gen2 layout, read once at the first use (from the
@@ -227,13 +223,6 @@ class CarController(CarControllerBase):
       press = self.auto_cruise.update(self.frame, CS, self.stock_auto_cruise_allowed, self.auto_cruise_entry_blocked)
       if press is not None:
         can_sends.append(CanData(SWC_ADDR, press, CANBUS.vehicle))
-
-    # KOVA kova_modelyl_1218 (장푸님 12/18 05:39:07 'YL 도 활성해줘'·05:50:10 'B'): on a steering only platform (the Model Y L) only the
-    # steering frames go out (DAS_steeringControl 0x488, APS_eacMonitor 0x27D): no DAS_control 0x2B9 (the stock cruise cancel 13 above while
-    # openpilot is not engaged, openpilot longitudinal) and no wheel press 0x3C2, whatever made them. The other platforms send as before.
-    # KOVA kova_modelyl_1218: Y L 은 조향 장(0x488·0x27D)만 — 0x2B9(위 순정 크루즈 끄기 13·콤마 종방향)·0x3C2 휠 누름은 안 보냄, 다른 차는 그대로
-    if self.gen2_lateral_only:
-      can_sends = [msg for msg in can_sends if (msg[0], msg[2]) in GEN2_LATERAL_ONLY_TX]
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()
