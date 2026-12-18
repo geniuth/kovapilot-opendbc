@@ -304,7 +304,16 @@ void safety_alternative_experience(int alt_exp);
 // Always-on lateral: once the driver engages, lateral control may outlive cruise and stays
 // allowed while braking. It is still blocked at standstill and on RX faults (see lateral_controls_allowed).
 #define ALT_EXP_ALWAYS_ON_LATERAL 1024U
+// KOVA kova_aldep_1219 (janpoo c21f74f01·15ae3fe3c): Hyundai CAN FD EV with always-on lateral and no automatic cruise, the
+// first accelerator change 20 s after D (P seen before) allows steering only (hyundai_canfd.h). Bits of safety.lateral_departure.
+// KOVA kova_aldep_1219: CAN-FD 전기차 D 20초 뒤 첫 가속 페달 = 조향만 허락, 상태는 safety.lateral_departure 비트.
 #define ALT_EXP_CANFD_LATERAL_DEPARTURE 4U
+#define LATERAL_DEPARTURE_AUTHORIZED 0x01U  // steering allowed (lateral_controls_allowed)
+#define LATERAL_DEPARTURE_PARK_SEEN 0x02U   // P seen at standstill since the last RX fault
+#define LATERAL_DEPARTURE_IN_DRIVE 0x04U    // in D, the D start time is kept
+#define LATERAL_DEPARTURE_LOCKED 0x08U      // used or cancelled: P again before the next start
+#define LATERAL_DEPARTURE_PENDING 0x10U     // the pedal changed, waits for the car to move
+#define LATERAL_DEPARTURE_PRESSED 0x20U     // that change was a press (1.5 s window, a release 0.5 s)
 
 // Pedal resume (Hyundai CAN FD with openpilot longitudinal): the driver releasing the brake or the
 // accelerator re-allows controls while the car reports cruise available, unless the driver pressed
@@ -425,15 +434,11 @@ typedef struct {
   bool acc_main_on; // referred to as "ACC off" in ISO 15622:2018
   uint8_t cruise_button_prev;
   bool safety_rx_checks_invalid;
-  bool lateral_engaged;
-  bool lateral_departure_authorized;
-  bool lateral_departure_park_seen;
-  bool lateral_departure_in_drive;
-  bool lateral_departure_locked;
-  bool lateral_departure_pending;
-  bool lateral_departure_pressed;
-  uint32_t lateral_departure_drive_ts;
-  uint32_t lateral_departure_pedal_ts;  // driver engaged always-on lateral since the safety mode was set
+  bool lateral_engaged;  // driver engaged always-on lateral since the safety mode was set
+  // KOVA kova_aldep_1219: LATERAL_DEPARTURE_* bits in a padding byte after lateral_engaged, the two times in Hyundai CAN mode
+  // fields (see hyundai_can_main_seen): the two safety copies keep their size (2048 B MPU region).
+  // KOVA kova_aldep_1219: 출발 조향 비트(빈 바이트 자리)·시각 둘은 CAN 모드 칸 — 안전 상태 크기 그대로.
+  uint8_t lateral_departure;
 
   // for safety modes with torque steering control
   int desired_torque_last;       // last desired steer torque
@@ -512,6 +517,9 @@ typedef struct {
   // hyundai_gas_seen/_ts = the accelerator, hyundai_can_host_main_seen/_ts = our last wheel press, hyundai_can_driver_main_seen/_ts =
   // the last real driver wheel press on bus 1. No new field: the two safety copies keep their size (2048 B MPU region).
   // KOVA kova_teslaautocruiseimpl_1211: 테슬라 자동 크루즈가 이 현대 칸을 같이 씀(한 번에 한 모드, 새 칸 0 — 크기 그대로).
+  // KOVA kova_aldep_1219: the Hyundai CAN FD mode (ALT_EXP_CANFD_LATERAL_DEPARTURE) keeps its departure times here, the CAN FD
+  // mode never uses these CAN fields otherwise: hyundai_can_press_start_ts = the D start, hyundai_can_driver_main_ts = the
+  // accelerator change. KOVA kova_aldep_1219: CAN-FD 출발 조향 시각 둘(D 시작·페달 바뀜)이 이 CAN 칸을 같이 씀(새 칸 0).
   bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
   bool hyundai_cam_cruise_engaged;     // kova_txfix_1202: camera SCC_CONTROL MainMode_ACC 1 and ACCMode 1, openpilot longitudinal
   bool hyundai_driver_main_off;        // the openpilot MAIN is off by the driver MAIN toggle (MAIN start, angle steering)
