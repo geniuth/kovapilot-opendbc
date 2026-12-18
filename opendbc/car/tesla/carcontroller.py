@@ -66,7 +66,7 @@ class CarController(CarControllerBase):
     # the automatic cruise wheel press (stock_auto_cruise.py), only with ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE. card clears
     # stock_auto_cruise_allowed when the setting is turned off and sets auto_cruise_entry_blocked while openpilot could not engage.
     # KOVA: 자동 크루즈 휠 누름 — 설정 비트일 때만, card 가 끔·진입 막힘을 줌
-    self.auto_cruise = TeslaAutoCruise() if tesla_auto_cruise_enabled(CP) else None
+    self.auto_cruise = TeslaAutoCruise(CP.carFingerprint) if tesla_auto_cruise_enabled(CP) else None  # KOVA kova_modelyl_1218_ilufix: car's forms
     self.stock_auto_cruise_allowed = True
     self.auto_cruise_entry_blocked = False
     # KOVA kova_teslaacfix_1212 (janpoo 12/12 16:00:41 'A' 1581204129076875398 = 1581202545001365606 A, 1581206561693372478): card sets
@@ -96,7 +96,7 @@ class CarController(CarControllerBase):
     if not self.auto_cruise_read:
       self.auto_cruise_read = True
       if tesla_auto_cruise_enabled(self.CP):
-        self.auto_cruise = TeslaAutoCruise()
+        self.auto_cruise = TeslaAutoCruise(self.CP.carFingerprint)  # KOVA kova_modelyl_1218_ilufix: the car's press forms / 이 차 꼴
     return self.auto_cruise
 
   def update(self, CC, CS, now_nanos):

@@ -98,12 +98,21 @@ static bool tesla_auto_cruise_enabled(void) {
 
 static bool tesla_auto_cruise_press_ok(const CANPacket_t *msg) {
   const uint8_t press_frame[8] = {0x29U, 0x65U, 0x00U, 0x00U, 0x00U, 0x00U, 0x31U, 0x00U};
-  bool frame_ok = msg->bus == 1U;
+  // KOVA kova_modelyl_1218_ilufix (janpoo 12/18 12:44:04 '2.B'): or the Model Y L press form, byte 7 0x15 (the 12/18 Model Y L log), one of
+  // the two with all 8 bytes the same; the host sends that form only on the Model Y L (one param: panda cannot tell the two cars apart)
+  // KOVA kova_modelyl_1218_ilufix: 누름 꼴 둘(HW4.5 · Y L 바이트 7 0x15) 중 하나와 8바이트가 다 같을 때만, 그 밖은 그대로
+  const uint8_t yl_press_frame[8] = {0x29U, 0x65U, 0x00U, 0x00U, 0x00U, 0x00U, 0x31U, 0x15U};
+  bool hw45_form = msg->bus == 1U;
+  bool yl_form = msg->bus == 1U;
   for (uint32_t i = 0U; i < 8U; i++) {
     if (msg->data[i] != press_frame[i]) {
-      frame_ok = false;
+      hw45_form = false;
+    }
+    if (msg->data[i] != yl_press_frame[i]) {
+      yl_form = false;
     }
   }
+  const bool frame_ok = hw45_form || yl_form;
   // hyundai_gas_*: the accelerator, hyundai_can_host_main_*: our last press, hyundai_can_driver_main_*: the real driver press
   const bool gas_recent = safety.gas_pressed ||
                           (safety.hyundai_gas_seen && (safety_get_ts_elapsed(safety_ts, safety.hyundai_gas_ts) < TESLA_AUTO_CRUISE_GAS_US));

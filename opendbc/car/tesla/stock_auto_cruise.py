@@ -27,10 +27,17 @@ KOVA kova_teslaliftfix_1214 (janpoo 12/14 21:38:52 '1. A / 2. A', 15820140107007
 accelerator release (within GAS_PRESS_S after it, once per release, no press while the accelerator is held), so the car's set speed is
 the speed at the release; MIN_SPEED and the other conditions are read then. KOVA kova_teslaliftfix_1214: 악셀 '밟는 순간' → '뗄 때'(뗀 뒤
 0.4 s 안 한 번, 밟는 동안 누름 0) — 설정 속도 = 뗀 때 속도, 시속 25 ·그 밖 조건은 뗄 때 봄.
+KOVA kova_modelyl_1218_ilufix (장푸님 12/18 12:44:04 글 1583328973851463804 '2.B'): the Model Y L sends its page 1 idle and press frames
+with byte 7 0x15 (2955000000003115 / 2965000000003115 in the 12/18 Model Y L log, the HW4.5 logs 0x00): a press form table
+(press_forms) - the real idle frame of this update must be one of this car's idle forms and the press sent is its pair. The HW4.5 form
+on every Gen2 car as before, the Model Y L form only on the TESLA_MODEL_Y_L (another Tesla sending it is no press, as before). panda lets
+either press form through on bus 1 (tesla.h tesla_auto_cruise_press_ok). Whether the Model Y L turns TACC on at that press is not
+verified. KOVA kova_modelyl_1218_ilufix: Y L 쉼·누름 장은 바이트 7 이 0x15 — 쉼→누름 꼴 표(HW4.5 꼴은 모든 Gen2 차 그대로, Y L 꼴은
+TESLA_MODEL_Y_L 에서만), 판다는 두 누름 꼴 다 통과. Y L 이 그 누름에 TACC 를 켜는지는 미검증.
 """
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.kova_flags import kova_flags
-from opendbc.car.tesla.values import CANBUS, TeslaKovaFlags, TeslaSafetyFlags
+from opendbc.car.tesla.values import CANBUS, CAR, TeslaKovaFlags, TeslaSafetyFlags  # KOVA kova_modelyl_1218_ilufix: + CAR
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 GearShifter = structs.CarState.GearShifter
@@ -38,6 +45,14 @@ GearShifter = structs.CarState.GearShifter
 SWC_ADDR = 0x3C2  # VCLEFT_switchStatus, the vehicle bus (CANBUS.vehicle)
 IDLE_FRAME = bytes.fromhex("2955000000003100")   # page 1, VCLEFT_swcRightPressed 1 (12/10 and 12/11 logs)
 PRESS_FRAME = bytes.fromhex("2965000000003100")  # the same frame with VCLEFT_swcRightPressed 2 (the logs' press frame)
+# KOVA kova_modelyl_1218_ilufix (장푸님 12/18 12:44:04 '2.B'): the Model Y L form, byte 7 0x15 (no DBC page 1 field there; 22,208 of
+# 22,208 idle frames and the 27 presses of the 12/18 Model Y L log) / Y L 꼴 — 바이트 7 0x15(12/18 일루님 로그 쉼 장 전부·누름 27)
+YL_IDLE_FRAME = bytes.fromhex("2955000000003115")
+YL_PRESS_FRAME = bytes.fromhex("2965000000003115")
+# the idle form -> press form table: the HW4.5 form on every Gen2 car, the Model Y L form too only on the TESLA_MODEL_Y_L
+# KOVA kova_modelyl_1218_ilufix: 쉼 꼴 → 누름 꼴 표 — HW4.5 꼴은 모든 Gen2 차, Y L 꼴은 TESLA_MODEL_Y_L 에서만 더함
+PRESS_FORMS = {IDLE_FRAME: PRESS_FRAME}
+YL_PRESS_FORMS = {IDLE_FRAME: PRESS_FRAME, YL_IDLE_FRAME: YL_PRESS_FRAME}
 STANDBY = 1                 # DI_cruiseState STANDBY (TACC available, not engaged: grey)
 GAS_PRESS_S = 0.4           # the press only this soon after the accelerator press starts (panda: pressed or released within 0.5 s)
 VERIFY_S = 1.5              # the car followed a press in 0.07-0.19 s; no new press this long after ours (panda: 1 s)
@@ -62,12 +77,19 @@ def tesla_auto_cruise_enabled(CP) -> bool:
   return tesla_auto_cruise_supported(CP) and bool(CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.STOCK_AUTO_CRUISE)
 
 
+def press_forms(platform: str | None) -> dict[bytes, bytes]:
+  """KOVA kova_modelyl_1218_ilufix: the idle form -> press form table of a platform (CarParams.carFingerprint)"""
+  return YL_PRESS_FORMS if platform == CAR.TESLA_MODEL_Y_L else PRESS_FORMS
+
+
 def _frames(seconds: float) -> int:
   return int(round(seconds / DT_CTRL))
 
 
 class TeslaAutoCruise:
-  def __init__(self):
+  def __init__(self, platform: str | None = None):
+    # KOVA kova_modelyl_1218_ilufix: this car's idle -> press forms (no platform: the HW4.5 form only, as before) / 이 차의 쉼→누름 꼴
+    self.press_forms = press_forms(platform)
     self.page1_frame: bytes | None = None  # the last real page 1 frame of bus 1 in this update (observe)
     self.gas_prev: bool | None = None      # None until the first update: the accelerator held then is no press moment
     self.gas_frame: int | None = None      # start of the accelerator press that may press once (kova_teslaliftfix_1214: its release)
@@ -118,9 +140,12 @@ class TeslaAutoCruise:
       return None
     if out.vEgo <= MIN_SPEED or abs(out.steeringAngleDeg) >= MAX_STEERING_ANGLE_DEG or out.leftBlinker or out.rightBlinker:
       return None
-    if page1 != IDLE_FRAME or CS.gen2_swc_driver_age < _frames(DRIVER_HOLDOFF_S):
+    # KOVA kova_modelyl_1218_ilufix: the press paired with this car's idle form, none for any other frame (was page1 != IDLE_FRAME)
+    # KOVA kova_modelyl_1218_ilufix: 진짜 쉼 장이 이 차의 쉼 꼴이면 그 짝 누름 꼴, 그 밖 꼴이면 None(그대로)
+    press = self.press_forms.get(page1) if page1 is not None else None
+    if press is None or CS.gen2_swc_driver_age < _frames(DRIVER_HOLDOFF_S):
       return None
     self.press_frame = frame
     self.gas_frame = None  # one press per accelerator press
     self.presses.append(frame)
-    return PRESS_FRAME
+    return press
