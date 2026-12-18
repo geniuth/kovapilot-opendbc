@@ -17,7 +17,10 @@ static bool always_on_lateral_enabled(void) {
 // engagement while the car moves and the RX checks are valid. Braking exits controls_allowed
 // (longitudinal) but keeps always-on lateral, so steering does not drop while the driver brakes.
 static bool lateral_controls_allowed(void) {
-  const bool always_on_allowed = always_on_lateral_enabled() && safety.lateral_engaged &&
+  const uint32_t flags = (uint32_t)safety_setup.alternative_experience;
+  const bool departure_allowed = safety.lateral_departure_authorized && ((flags & ALT_EXP_CANFD_LATERAL_DEPARTURE) != 0U) &&
+                                 ((flags & (ALT_EXP_PEDAL_RESUME | ALT_EXP_STOCK_AUTO_CRUISE)) == 0U);
+  const bool always_on_allowed = always_on_lateral_enabled() && (safety.lateral_engaged || departure_allowed) &&
                                  safety.vehicle_moving && !safety.safety_rx_checks_invalid;
   return safety.controls_allowed || always_on_allowed;
 }

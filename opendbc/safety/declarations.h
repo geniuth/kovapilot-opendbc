@@ -304,6 +304,7 @@ void safety_alternative_experience(int alt_exp);
 // Always-on lateral: once the driver engages, lateral control may outlive cruise and stays
 // allowed while braking. It is still blocked at standstill and on RX faults (see lateral_controls_allowed).
 #define ALT_EXP_ALWAYS_ON_LATERAL 1024U
+#define ALT_EXP_CANFD_LATERAL_DEPARTURE 4U
 
 // Pedal resume (Hyundai CAN FD with openpilot longitudinal): the driver releasing the brake or the
 // accelerator re-allows controls while the car reports cruise available, unless the driver pressed
@@ -424,7 +425,15 @@ typedef struct {
   bool acc_main_on; // referred to as "ACC off" in ISO 15622:2018
   uint8_t cruise_button_prev;
   bool safety_rx_checks_invalid;
-  bool lateral_engaged;  // driver engaged always-on lateral since the safety mode was set
+  bool lateral_engaged;
+  bool lateral_departure_authorized;
+  bool lateral_departure_park_seen;
+  bool lateral_departure_in_drive;
+  bool lateral_departure_locked;
+  bool lateral_departure_pending;
+  bool lateral_departure_pressed;
+  uint32_t lateral_departure_drive_ts;
+  uint32_t lateral_departure_pedal_ts;  // driver engaged always-on lateral since the safety mode was set
 
   // for safety modes with torque steering control
   int desired_torque_last;       // last desired steer torque

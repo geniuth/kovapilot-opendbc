@@ -202,6 +202,10 @@ static bool rx_msg_safety_check(const CANPacket_t *msg,
   if (!valid) {
     exit_controls();
     safety.lateral_engaged = false;
+    safety.lateral_departure_authorized = false;
+    safety.lateral_departure_pending = false;
+    safety.lateral_departure_park_seen = false;
+    safety.lateral_departure_in_drive = false;
   }
   return valid;
 }
@@ -355,6 +359,10 @@ static void tick_copy(void) {
       rx_checks_invalid = true;
       exit_controls();
       safety.lateral_engaged = false;
+      safety.lateral_departure_authorized = false;
+      safety.lateral_departure_pending = false;
+      safety.lateral_departure_park_seen = false;
+      safety.lateral_departure_in_drive = false;
     }
   }
 
