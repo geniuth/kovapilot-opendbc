@@ -27,6 +27,7 @@ from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParam
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
 from opendbc.car.hyundai.values import HyundaiKovaFlags
 from opendbc.car.kova_flags import KovaFlags, kova_flags
+from opendbc.car.hyundai.kova_steer_limit import raised_torque_limits, torque_limit  # KOVA kova_latdelay_1219
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
 
@@ -546,6 +547,10 @@ class CarController(CarControllerBase):
     self.flag_angle_steering = bool(kova & HyundaiKovaFlags.CANFD_ANGLE_STEERING)
     self.flag_lka_steering = bool(flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
     self.flag_long_candidate = bool(kova & HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE)
+    # KOVA kova_latdelay_1219 (janpoo 12/19 09:14:24 '3.A'): the raised steering torque limit of this start (kovaFlags
+    # STEER_TORQUE_LIMIT_*, set by kovapilot card after this controller is made - so read here, never only in __init__); None = stock.
+    # KOVA kova_latdelay_1219: 조향 힘 한도(card 가 이 컨트롤러를 만든 뒤 비트를 실음 — 여기서 읽음), 없으면 순정.
+    self.steer_torque_limit = torque_limit(self.CP)
 
   def stock_lfa_green_enabled(self):
     """KOVA kova_lfagreen3_1208: ALTERNATIVE_EXPERIENCE.STOCK_LFA_GREEN on a CAN-FD angle steering car, read once (from the next
@@ -667,6 +672,12 @@ class CarController(CarControllerBase):
     # steering torque
     new_torque = int(round(actuators.torque * self.params.STEER_MAX))
     apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params)
+    # KOVA kova_latdelay_1219 (janpoo 12/19 09:14:24 '3.A', 09:19 받음 '255 까지는 같은 요구에 같은 힘'): with a raised limit the
+    # same command on the same 255 scale, up to the chosen limit while the driver does not push against it (kova_steer_limit.py).
+    # KOVA kova_latdelay_1219: 한도 비트가 있으면 같은 눈금(255)으로 고른 한도까지 — 운전자가 반대로 미는 동안은 지금 한도.
+    if self.steer_torque_limit is not None:
+      apply_torque = raised_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params,
+                                          self.steer_torque_limit)
 
     # >90 degree steering fault prevention
     self.angle_limit_counter, apply_steer_req = common_fault_avoidance(abs(CS.out.steeringAngleDeg) >= MAX_ANGLE, CC.latActive,
