@@ -41,6 +41,12 @@ class CarInterface(CarInterfaceBase):
     auto_cruise = make() if make is not None else None
     if auto_cruise is not None:
       auto_cruise.observe(can_packets)
+    # KOVA kova_teslatick_1219: the accelerator sync wheel tick reads the raw page 1 frames too (made at the first use, its flag only)
+    # KOVA kova_teslatick_1219: 휠 올림도 이번 갱신 원 장을 먼저 봄(비트 없으면 바뀜 0)
+    make_tick = getattr(self.CC, "set_speed_tick_controller", None)
+    tick = make_tick() if make_tick is not None else None
+    if tick is not None:
+      tick.observe(can_packets)
     return super().update(can_packets)
 
   @staticmethod

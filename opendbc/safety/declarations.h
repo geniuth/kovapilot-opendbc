@@ -328,6 +328,8 @@ void safety_alternative_experience(int alt_exp);
 // adaptive cruise MAIN or the LFA button towards the camera so the camera keeps its own MAIN and LFA in step with
 // openpilot. No other button, no release frame, and never on other Hyundai CAN FD configurations.
 #define ALT_EXP_STOCK_HDA_SYNC 4096U
+// KOVA kova_teslatick_1219: the Tesla mode reads this bit as the accelerator sync wheel tick (tesla.h, Gen2 with openpilot longitudinal)
+// KOVA kova_teslatick_1219: 테슬라 모드는 이 비트를 악셀 동기화 휠 올림으로 읽음(Gen2·콤마 종방향, 한 번에 한 모드)
 
 // Stock HDA road class (Hyundai CAN FD angle steering, openpilot longitudinal): the host may send the navigation road
 // info frame 0x4A3 of the car towards the camera with the road class (byte 0 bits 0-2) set to 1 (highway), or the all
@@ -520,6 +522,9 @@ typedef struct {
   // KOVA kova_aldep_1219: the Hyundai CAN FD mode (ALT_EXP_CANFD_LATERAL_DEPARTURE) keeps its departure times here, the CAN FD
   // mode never uses these CAN fields otherwise: hyundai_can_press_start_ts = the D start, hyundai_can_driver_main_ts = the
   // accelerator change. KOVA kova_aldep_1219: CAN-FD 출발 조향 시각 둘(D 시작·페달 바뀜)이 이 CAN 칸을 같이 씀(새 칸 0).
+  // KOVA kova_teslatick_1219: the Tesla wheel tick (tesla.h, ALT_EXP_STOCK_HDA_SYNC on the Gen2 layout) keeps hyundai_cam_cruise_engaged =
+  // DI_cruiseState ENABLED or OVERRIDE, hyundai_can_main_seen / hyundai_can_press_start_ts = the last real page 1 frame not the idle frame.
+  // KOVA kova_teslatick_1219: 테슬라 휠 올림이 이 현대 칸 셋을 같이 씀(테슬라 모드는 이 칸을 안 썼음, 새 칸 0 — 크기 그대로).
   bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
   bool hyundai_cam_cruise_engaged;     // kova_txfix_1202: camera SCC_CONTROL MainMode_ACC 1 and ACCMode 1, openpilot longitudinal
   bool hyundai_driver_main_off;        // the openpilot MAIN is off by the driver MAIN toggle (MAIN start, angle steering)

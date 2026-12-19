@@ -125,6 +125,46 @@ static bool tesla_auto_cruise_press_ok(const CANPacket_t *msg) {
          !safety.brake_pressed && gas_recent && host_gap && driver_gap;
 }
 
+// KOVA kova_teslatick_1219 (janpoo 12/19 17:19:10 '1. A', 17:27:18 '추천대로 진행해봐' = plan 1583761776565293089, 'up only'): the cruise
+// accelerator sync on the Gen2 layout with openpilot longitudinal and ALT_EXP_STOCK_HDA_SYNC (its Tesla meaning: the host setting
+// cruise.accelerator_sync; the Hyundai CAN FD bit otherwise, one safety mode runs at a time). The host may also send one right scroll
+// wheel tick up on the vehicle bus (0x3C2 page 1, bus 1): only the frame 29 55 00 01 00 00 31 00 (the idle frame with
+// VCLEFT_swcRightScrollTicks +1), only while controls are allowed, DI_cruiseState is ENABLED or OVERRIDE, the brake is released,
+// TESLA_SET_SPEED_TICK_GAP_US after our last 0x3C2 let through (press or tick) and TESLA_SET_SPEED_TICK_DRIVER_US after the last real
+// page 1 frame on bus 1 that is not the idle frame (the driver's wheel). No tick down and no other frame. State in Hyundai fields.
+// KOVA kova_teslatick_1219: Gen2·콤마 종방향·비트 4096 일 때만 버스 1 '휠 한 칸 올림' 장 하나 — 바이트 그대로·허락 중·TACC ENABLED/OVERRIDE·
+// KOVA kova_teslatick_1219: 브레이크 뗌·앞 흉내(누름·틱) 뒤 0.5 s·진짜 운전자 장(쉼 꼴 아님) 뒤 1 s. 내림·다른 꼴 0. 칸은 현대 칸을 같이 씀.
+#define TESLA_SET_SPEED_TICK_GAP_US 500000U
+#define TESLA_SET_SPEED_TICK_DRIVER_US 1000000U
+
+static bool tesla_set_speed_tick_enabled(void) {
+  return safety_setup.tesla_gen2_layout && safety_setup.tesla_longitudinal &&
+         ((((uint32_t)safety_setup.alternative_experience) & ALT_EXP_STOCK_HDA_SYNC) != 0U);
+}
+
+// KOVA kova_teslatick_1219: the frame is exactly the given 8 bytes on bus 1 / 버스 1 에서 8바이트가 다 같음
+static bool tesla_swc_frame_is(const CANPacket_t *msg, const uint8_t frame[8]) {
+  bool same = msg->bus == 1U;
+  for (uint32_t i = 0U; i < 8U; i++) {
+    if (msg->data[i] != frame[i]) {
+      same = false;
+    }
+  }
+  return same;
+}
+
+static bool tesla_set_speed_tick_ok(const CANPacket_t *msg) {
+  const uint8_t up_frame[8] = {0x29U, 0x55U, 0x00U, 0x01U, 0x00U, 0x00U, 0x31U, 0x00U};
+  // hyundai_can_host_main_*: our last 0x3C2 let through, hyundai_can_main_seen / hyundai_can_press_start_ts: the last real driver page 1
+  // frame that is not the idle frame, hyundai_cam_cruise_engaged: DI_cruiseState ENABLED or OVERRIDE (tesla_rx_hook)
+  const bool host_gap = !safety.hyundai_can_host_main_seen ||
+                        (safety_get_ts_elapsed(safety_ts, safety.hyundai_can_host_main_ts) >= TESLA_SET_SPEED_TICK_GAP_US);
+  const bool driver_gap = !safety.hyundai_can_main_seen ||
+                          (safety_get_ts_elapsed(safety_ts, safety.hyundai_can_press_start_ts) >= TESLA_SET_SPEED_TICK_DRIVER_US);
+  return tesla_set_speed_tick_enabled() && tesla_swc_frame_is(msg, up_frame) && safety.controls_allowed &&
+         safety.hyundai_cam_cruise_engaged && !safety.brake_pressed && !safety.tesla_autopark && host_gap && driver_gap;
+}
+
 // KOVA kova_teslaautocruiseimpl_1211: the real driver right scroll wheel press on the vehicle bus (0x3C2 page 1, VCLEFT_swcRightPressed 2),
 // outside the RX checks (bus 1 is not needed to drive): the automatic cruise press waits TESLA_AUTO_CRUISE_GAP_US after it
 // KOVA kova_teslaautocruiseimpl_1211: 버스 1 진짜 오른쪽 휠 누름 장 시각(받기 검사 밖) — 흉내는 그 뒤 1 s 넘어서만
@@ -135,6 +175,16 @@ static void tesla_rx_unchecked_hook(const CANPacket_t *msg) {
     if (page1 && right_pressed) {
       safety.hyundai_can_driver_main_seen = true;
       safety.hyundai_can_driver_main_ts = safety_ts;
+    }
+  }
+  // KOVA kova_teslatick_1219: the last real page 1 frame on bus 1 that is not the idle frame (the driver's wheel or another button)
+  // KOVA kova_teslatick_1219: 버스 1 진짜 page 1 장이 쉼 꼴이 아니면 그 시각(휠 올림은 그 뒤 1 s 넘어서만)
+  if (tesla_set_speed_tick_enabled() && msg_matches(msg, 0x3C2U, 1U, 8U)) {
+    const uint8_t idle_frame[8] = {0x29U, 0x55U, 0x00U, 0x00U, 0x00U, 0x00U, 0x31U, 0x00U};
+    const bool page1 = (msg->data[0] & 0x03U) == 1U;  // VCLEFT_switchStatusIndex
+    if (page1 && !tesla_swc_frame_is(msg, idle_frame)) {
+      safety.hyundai_can_main_seen = true;
+      safety.hyundai_can_press_start_ts = safety_ts;
     }
   }
 }
@@ -247,6 +297,10 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
     pcm_cruise_check(cruise_engaged);
     // KOVA kova_teslaautocruiseimpl_1211: DI_cruiseState STANDBY for the automatic cruise press (tx hook) / 자동 크루즈 누름용 TACC 대기(1)
     safety.hyundai_scc_main_on = cruise_state == 1U;
+    // KOVA kova_teslatick_1219: DI_cruiseState ENABLED or OVERRIDE for the wheel tick (tx hook) / 휠 올림용 TACC 켜짐(ENABLED·OVERRIDE)
+    if (tesla_set_speed_tick_enabled()) {
+      safety.hyundai_cam_cruise_engaged = (cruise_state == 2U) || (cruise_state == 4U);
+    }
   }
 
   if (msg_matches(msg, 0x155U, 0U)) {
@@ -409,8 +463,9 @@ static bool tesla_tx_hook(const CANPacket_t *msg) {
 
   // KOVA kova_teslaautocruiseimpl_1211: the automatic cruise right scroll wheel press, see tesla_auto_cruise_press_ok
   // KOVA kova_teslaautocruiseimpl_1211: 자동 크루즈 휠 누름 — tesla_auto_cruise_press_ok
+  // KOVA kova_teslatick_1219: or the accelerator sync wheel tick up, see tesla_set_speed_tick_ok / 또는 휠 한 칸 올림
   if (msg->addr == 0x3c2U) {
-    if (!tesla_auto_cruise_press_ok(msg)) {
+    if (!tesla_auto_cruise_press_ok(msg) && !tesla_set_speed_tick_ok(msg)) {
       violation = true;
     }
   }
