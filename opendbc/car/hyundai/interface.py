@@ -7,7 +7,7 @@ from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR, group3_present
 # KOVA kova_adrvonly2_1210: 우리 표시(각도 조향·종방향 후보·레이더 묶음 3·0x162·SPAS 깜빡이)는 kovaFlags 칸에서 세우고 읽음
 from opendbc.car.hyundai.values import HyundaiKovaFlags
 from opendbc.car.kova_flags import kova_flags
-from opendbc.car.hyundai.radar_scc_moved import apply_radar_scc_moved
+from opendbc.car.hyundai.radar_scc_moved import RadarSccKept, apply_radar_scc_moved, radar_scc_longitudinal_rests
 from opendbc.car.hyundai.spas_blinker import SPAS_MSGS, spas_blinker_present
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.disable_ecu import disable_ecu
@@ -129,7 +129,7 @@ class CarInterface(CarInterfaceBase):
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs,
-                  kova_radar_scc_moved: bool = False) -> structs.CarParams:
+                  kova_radar_scc_moved: bool | RadarSccKept = False) -> structs.CarParams:
     ret.brand = "hyundai"
 
     if ret.flags & HyundaiFlags.CANFD:
@@ -292,6 +292,11 @@ class CarInterface(CarInterfaceBase):
     else:
       ret.radarUnavailable = RADAR_START_ADDR not in fingerprint[1] or Bus.radar not in DBC[ret.carFingerprint]
     ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable
+    # KOVA kova_seltos_engage_1220 (janpoo 12/20 14:41 A, radar_scc_moved.py): a Seltos whose wiring this vehicle's check has
+    # not decided rests openpilot longitudinal at this start (no LONG: no accel commands, no radar disable); the setting stays.
+    # KOVA: 배선 확인 전 셀토스는 이 시동 콤마 종방향 쉼(LONG·가감속·레이더 끄기 0), 설정 칸은 그대로.
+    if radar_scc_longitudinal_rests(ret, kova_radar_scc_moved):
+      ret.openpilotLongitudinalControl = False
     ret.pcmCruise = not ret.openpilotLongitudinalControl
     ret.longitudinalActuatorDelay = 0.5
 
