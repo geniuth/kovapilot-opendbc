@@ -30,8 +30,22 @@ CarParams가 지금과 같음.
 KOVA kova_seltos_engage_1220: 셀토스도 같은 확인·같은 길. 셀토스 확인값은 잰 차(차종·VIN)에 묶어 그 차·그 VIN 시동에만 씀(다른 차·
 다른 VIN·VIN 모름·옛 꼴·없음 = 미확인). 미확인이면 그 시동 콤마 종방향 쉼(가감속 송신·레이더 끄기 0, 순정 크루즈, 설정 칸은 그대로).
 순정 확인 = 지금처럼, 개조 확인 = 쏘렌토와 같은 카메라 SCC 길. 쏘렌토 길·다른 차는 그대로.
+
+KOVA kova_seltos_buscache_1220 (janpoo 2026-12-20 17:22 '설정이나 vin 없이 각 버스를 읽어', 17:54 '확인되면 저장하고 다음 시동때도
+써서 오류없이 시동되게 해야지. 만약 차량이 바꼈거나 재설치해서 CAN 오류가 난다면 다시 체크하면되고'): a Seltos (RX_HINT_CARS)
+whose kept moved result is not bound to this start's vehicle because a VIN is unknown (at this start or at the start it was
+measured on; two known VINs that differ stay another vehicle) reads its radar cruise messages where that check found them:
+kept_for_start gives SccRxHint, the camera SCC receive path only (CAMERA_SCC: SCC11/SCC12/FCA11 read on bus 2, panda param 8,
+the cruise button copies comma sends on bus 2 where the moved SCC is). Nothing else: openpilot longitudinal rests as without it
+(no LONG, no accel commands, no radar disable) and alphaLongitudinalAvailable stays as without it. Only a moved record whose own
+2 s decision window was a clean bus 2 pattern goes on (RadarSccKept.rx_clean, kovapilot reads it from the record). A wrong one
+(another vehicle, a reinstall, other wiring) shows as the CAN error of the parser and panda's RX checks; the check of that start
+writes the new result and the next start is right. Nothing is retried within a start.
+KOVA kova_seltos_buscache_1220: VIN 을 몰라 차량에 못 묶는 셀토스 '개조' 확인값(그 2초 창이 깨끗한 버스 2 꼴)은 수신 경로만 씀(카메라
+SCC 읽기·판다 param 8). 종방향·alphaLongitudinalAvailable·레이더 끄기는 없을 때와 같음(쉼). 틀리면 CAN 오류가 보이고 그 시동
+확인이 새 값을 써 다음 시동에 맞음, 한 시동 안 다시 하기 0. 두 VIN 이 다 알려졌고 다르면 다른 차(그대로).
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
 from opendbc.car.vin import VIN_UNKNOWN, is_valid_vin
@@ -47,6 +61,9 @@ RADAR_WATCH_SIGNALS = (("SCC11", "MainMode_ACC"), ("FCA11", "FCA_CmdAct"))
 # UNSUPPORTED_LONGITUDINAL), whose kept result is bound to the vehicle and which rest openpilot longitudinal until it decided.
 # KOVA: 12/07 차처럼 확인·옮김 길을 쓰되 확인값을 차량에 묶고 확인 전엔 콤마 종방향을 쉬는 차(셀토스만).
 BOUND_CARS = frozenset({str(CAR.KIA_SELTOS)})
+# KOVA kova_seltos_buscache_1220: the cars whose kept moved result may go on as the receive path only while a VIN is unknown.
+# KOVA: VIN 모를 때 확인값을 수신 경로로만 쓰는 차(셀토스만).
+RX_HINT_CARS = frozenset({str(CAR.KIA_SELTOS)})
 
 
 def _bound(car) -> bool:
@@ -61,22 +78,43 @@ def known_vin(vin) -> bool:
 @dataclass(frozen=True)
 class RadarSccKept:
   """KOVA kova_seltos_engage_1220: a bound car's kept check result (kovapilot KovaRadarSccCheck) with the car and the VIN it
-  was measured on; kovapilot passes it to get_car as kova_radar_scc_moved. moved False is a decided stock wiring."""
+  was measured on; kovapilot passes it to get_car as kova_radar_scc_moved. moved False is a decided stock wiring.
+  KOVA kova_seltos_buscache_1220: rx_clean = the record's own 2 s decision window was a clean bus 2 pattern (kovapilot
+  radar_scc_check.clean_moved_window); not part of the value (equality as before), only the receive hint reads it."""
   car: str
   vin: str
   moved: bool
+  rx_clean: bool = field(default=False, compare=False)
 
   def of_vehicle(self, candidate, vin) -> bool:
     """This start's candidate and VIN are the ones it was measured on (and the VIN was read from the car)."""
     return _bound(self.car) and str(candidate) == self.car and known_vin(vin) and vin == self.vin
 
+  def rx_hint_for(self, candidate, vin) -> bool:
+    """KOVA kova_seltos_buscache_1220: not of this vehicle but maybe (a VIN unknown at this start or at the start it was
+    measured on): a moved result of this start's car (RX_HINT_CARS) with a clean decision window goes on as the receive
+    path only. Two known VINs that differ are another vehicle. KOVA: VIN 모름이면 같은 차종 개조 확인값(깨끗한 창)을 수신만."""
+    return (self.moved and self.rx_clean and str(self.car) in RX_HINT_CARS and str(candidate) == self.car and
+            not (known_vin(vin) and known_vin(self.vin) and vin != self.vin))
+
+
+@dataclass(frozen=True)
+class SccRxHint:
+  """KOVA kova_seltos_buscache_1220: read the radar cruise messages (SCC11, SCC12, FCA11) on bus 2 at this start, the camera
+  SCC receive path (apply_scc_rx_hint). A receive path, no decision of this vehicle: no openpilot longitudinal, no
+  alphaLongitudinalAvailable, no radar disable, no send or engage of its own. KOVA: 수신 경로만(버스 2 읽기), 권한 0."""
+  car: str
+
 
 def kept_for_start(kova_radar_scc_moved, candidate, vin):
   """KOVA kova_seltos_engage_1220, car_helpers.get_car after the fingerprint: a RadarSccKept goes on only at a start of its
   vehicle, else False (not this vehicle's check: the bound car then rests, every other car is as without it). The 12/07
-  True / False goes on as it was."""
+  True / False goes on as it was. KOVA kova_seltos_buscache_1220: else, when RadarSccKept.rx_hint_for allows it, the
+  receive path only (SccRxHint); the bound car still rests openpilot longitudinal."""
   if isinstance(kova_radar_scc_moved, RadarSccKept):
-    return kova_radar_scc_moved if kova_radar_scc_moved.of_vehicle(candidate, vin) else False
+    if kova_radar_scc_moved.of_vehicle(candidate, vin):
+      return kova_radar_scc_moved
+    return SccRxHint(kova_radar_scc_moved.car) if kova_radar_scc_moved.rx_hint_for(candidate, vin) else False
   return kova_radar_scc_moved
 
 
@@ -130,11 +168,30 @@ def apply_radar_scc_moved(ret, kova_radar_scc_moved) -> bool:
   return True
 
 
+def apply_scc_rx_hint(ret, kova_radar_scc_moved) -> bool:
+  """KOVA kova_seltos_buscache_1220, interface.py CAN branch right after apply_radar_scc_moved: an SccRxHint of this car turns on
+  the camera SCC receive path (CAMERA_SCC; the safety config below takes panda param 8 from it) on a car the moved path is for
+  (CAN, FCA11, not LEGACY, not camera SCC already). Nothing else: alphaLongitudinalAvailable was set above and stays,
+  openpilot longitudinal rests (radar_scc_longitudinal_rests). KOVA: 수신 힌트는 CAMERA_SCC 비트만(판다 param 8 은 따라옴)."""
+  hint = kova_radar_scc_moved
+  if not (isinstance(hint, SccRxHint) and hint.car in RX_HINT_CARS and hint.car == str(ret.carFingerprint) and
+          radar_scc_move_candidate(ret.flags, ret.carFingerprint)):
+    return False
+  ret.flags |= HyundaiFlags.CAMERA_SCC.value
+  return True
+
+
 def radar_scc_longitudinal_rests(ret, kova_radar_scc_moved) -> bool:
   """KOVA kova_seltos_engage_1220 (janpoo 12/20 14:41 A), interface.py after openpilotLongitudinalControl: a bound car (CAN)
   without its own decided check (a RadarSccKept of this car: get_car kept it only for this vehicle) whose path this start
   took (the camera SCC path for moved, the stock one for stock) rests openpilot longitudinal at this start.
-  KOVA: 확인 안 된(또는 확인과 다른 길인) 셀토스는 이 시동 콤마 종방향 쉼."""
+  KOVA: 확인 안 된(또는 확인과 다른 길인) 셀토스는 이 시동 콤마 종방향 쉼.
+  KOVA kova_seltos_buscache_1220: a receive hint of this car is no decision of this vehicle: it rests too (another car's hint
+  changes nothing). KOVA: 수신 힌트도 쉼."""
+  if isinstance(kova_radar_scc_moved, SccRxHint):
+    if kova_radar_scc_moved.car == str(ret.carFingerprint) and kova_radar_scc_moved.car in RX_HINT_CARS:
+      return True
+    kova_radar_scc_moved = False
   if not _bound(ret.carFingerprint) or int(ret.flags) & HyundaiFlags.CANFD:
     return False
   kept = kova_radar_scc_moved
