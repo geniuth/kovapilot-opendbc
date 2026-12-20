@@ -43,6 +43,17 @@ did not follow still ends that release (no new press until the next release). Wh
 lead (the manual: below 30 km/h with a vehicle ahead) is not verified in the car.
 KOVA kova_lowspeedlead_1220: 속도 조건 = 한 규칙(설정 '앞차 없이 켜는 속도', 기본 25) — 이상이면 지금처럼, 밑은 콤마 앞차 볼 때만(시속 0
 포함), 0 이면 속도 무관. 그 밖 조건·누름 꼴·판다 그대로. 저속 누름을 차가 받는지는 미검증.
+KOVA kova_teslabrakeresume_1220 (janpoo 12/20 21:57:38 글 1584193061741924464 'A', 22:02:37 글 1584194316480552971 '진행해' = plan
+1584194139782651925): the brake release while moving opens the same window as the accelerator release (one press within
+GAS_PRESS_S, the same checks and press form): the update the brake is released after an update with it pressed, with CAN valid and the
+car moving (not carstate standstill = ESP_B ESP_vehicleStandstillSts 0, panda vehicle_moving). A release at standstill opens none; the
+accelerator pressed in that window ends it (its release presses, as before); one press per window. The lock (wheel cancel until Park),
+entry_blocked, DRIVER_HOLDOFF_S and VERIFY_S as before. panda (tesla.h) also lets the press through within 0.5 s of a brake release
+while moving. Whether the car turns TACC on at that press is not verified in the car.
+KOVA kova_teslabrakeresume_1220: 달리다 브레이크를 떼면 악셀 뗌과 같은 창(0.4 s 안 누름 한 번, 같은 조건·누름 꼴) — 앞 걸음 밟음·이 걸음 뗌·CAN
+유효·차 움직임(standstill 아님 = ESP_vehicleStandstillSts 0, 판다 vehicle_moving 과 같은 신호). 서서 뗌은 창 0, 창 안에서 악셀을 밟으면 그
+창 끝(악셀 뗄 때 지금처럼), 한 창 한 번. 잠금·진입 막힘·운전자 누름 뒤 1.05 s·1.5 s 그대로. 판다도 달리며 뗀 지 0.5 s 안이면 통과.
+차가 그 누름에 TACC 를 켜는지는 미검증.
 """
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.kova_flags import kova_flags
@@ -105,6 +116,10 @@ class TeslaAutoCruise:
     self.gas_prev: bool | None = None      # None until the first update: the accelerator held then is no press moment
     self.gas_frame: int | None = None      # start of the accelerator press that may press once (kova_teslaliftfix_1214: its release)
     self.press_frame: int | None = None    # our last press
+    # KOVA kova_teslabrakeresume_1220: the brake as the accelerator above (None until the first update) and the start of the window of
+    # a brake release while moving. KOVA: 브레이크 앞 걸음 값·달리며 뗀 창 시작
+    self.brake_prev: bool | None = None
+    self.brake_frame: int | None = None
     self.tacc_prev = False
     self.locked = False
     self.presses: list[int] = []           # frames of our presses, for tests and replay
@@ -134,16 +149,29 @@ class TeslaAutoCruise:
     gas = bool(out.gasPressed)
     if self.gas_prev is None or not out.canValid:
       self.gas_prev = gas  # card start or restart, CAN not valid: only a press seen from released with valid CAN counts
+    # KOVA kova_teslabrakeresume_1220 (janpoo 12/20 22:02:37 '진행해'): the brake released while moving opens the same window, the same
+    # start and CAN rule as the accelerator. KOVA kova_teslabrakeresume_1220: 달리다 브레이크를 뗀 걸음에 같은 창(서서 뗌 = 창 0)
+    brake = bool(out.brakePressed)
+    if self.brake_prev is None or not out.canValid:
+      self.brake_prev = brake
+    if brake:
+      self.brake_frame = None
+    elif self.brake_prev and not out.standstill:
+      self.brake_frame = frame
+    self.brake_prev = brake
     # KOVA kova_teslaliftfix_1214 (janpoo 12/14 21:38:52 '2. A'): the window starts at the accelerator release, none while it is held
     # KOVA kova_teslaliftfix_1214: 악셀을 뗄 때 창 시작, 밟는 동안엔 창 없음
     if gas:
       self.gas_frame = None
+      self.brake_frame = None  # KOVA kova_teslabrakeresume_1220: the accelerator ends the brake window (its release opens one)
     elif self.gas_prev:
       self.gas_frame = frame
     self.gas_prev = gas
     page1, self.page1_frame = self.page1_frame, None
 
-    if self.gas_frame is None or frame - self.gas_frame > _frames(GAS_PRESS_S):
+    # KOVA kova_teslabrakeresume_1220: the accelerator release window or the brake release window (was the accelerator only)
+    # KOVA kova_teslabrakeresume_1220: 악셀 뗌 창 또는 달리며 브레이크 뗌 창
+    if not self._in_window(self.gas_frame, frame) and not self._in_window(self.brake_frame, frame):
       return None
     if self.press_frame is not None and frame - self.press_frame < _frames(VERIFY_S):
       return None
@@ -164,5 +192,12 @@ class TeslaAutoCruise:
       return None
     self.press_frame = frame
     self.gas_frame = None  # one press per accelerator press
+    self.brake_frame = None  # KOVA kova_teslabrakeresume_1220: one press per window / 한 창 한 번
     self.presses.append(frame)
     return press
+
+  @staticmethod
+  def _in_window(start: int | None, frame: int) -> bool:
+    """KOVA kova_teslabrakeresume_1220: within GAS_PRESS_S of a window start (the accelerator release or the brake release while
+    moving) / 창 시작 뒤 0.4 s 안"""
+    return start is not None and frame - start <= _frames(GAS_PRESS_S)

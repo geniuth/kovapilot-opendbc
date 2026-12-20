@@ -525,6 +525,9 @@ typedef struct {
   // KOVA kova_teslatick_1219: the Tesla wheel tick (tesla.h, ALT_EXP_STOCK_HDA_SYNC on the Gen2 layout) keeps hyundai_cam_cruise_engaged =
   // DI_cruiseState ENABLED or OVERRIDE, hyundai_can_main_seen / hyundai_can_press_start_ts = the last real page 1 frame not the idle frame.
   // KOVA kova_teslatick_1219: 테슬라 휠 올림이 이 현대 칸 셋을 같이 씀(테슬라 모드는 이 칸을 안 썼음, 새 칸 0 — 크기 그대로).
+  // KOVA kova_teslabrakeresume_1220: the Tesla automatic cruise also keeps the last brake release while moving in hyundai_cam_hda_seen /
+  // hyundai_cam_hda_ts below (tesla.h; the Hyundai CAN FD mode's camera LFAHDA_CLUSTER fields, never used by the Tesla mode otherwise).
+  // KOVA kova_teslabrakeresume_1220: 테슬라 자동 크루즈가 달리며 브레이크 뗀 시각을 아래 hyundai_cam_hda_seen/_ts 에 같이 씀(새 칸 0 — 크기 그대로).
   bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
   bool hyundai_cam_cruise_engaged;     // kova_txfix_1202: camera SCC_CONTROL MainMode_ACC 1 and ACCMode 1, openpilot longitudinal
   bool hyundai_driver_main_off;        // the openpilot MAIN is off by the driver MAIN toggle (MAIN start, angle steering)
@@ -559,6 +562,7 @@ typedef struct {
   uint32_t hyundai_hda_host_ts;        // when the newest one was kept
   uint8_t hyundai_hda_host_button;     // its button byte (0 idle, 0x08 MAIN, 0x80 LFA, 1 RES, 2 SET)
   // KOVA kova_hdasync_1201: camera LFAHDA_CLUSTER (0x1E0, bus 2) HDA_CntrlModSta and the 0x4B9 wake up frames
+  // KOVA kova_teslabrakeresume_1220: in the Tesla mode hyundai_cam_hda_seen/_ts = the last brake release while moving (tesla.h)
   bool hyundai_cam_hda_seen;           // a valid camera LFAHDA_CLUSTER frame arrived since the safety mode was set
   uint32_t hyundai_cam_hda_ts;         // the last one
   uint8_t hyundai_cam_hda_mode;        // its HDA_CntrlModSta (0 off, 1 ready, 2 active)

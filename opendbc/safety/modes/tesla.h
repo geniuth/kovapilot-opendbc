@@ -89,6 +89,9 @@ static void tesla_latch_rising_edge(bool now, bool *prev, bool *latched, bool en
 // (pcm_cruise_check). One safety mode runs at a time: its state is kept in Hyundai fields (declarations.h).
 // KOVA kova_teslaautocruiseimpl_1211: Gen2 + 자동 크루즈 비트(512)일 때만 버스 1 오른쪽 휠 누름 장 하나 — 바이트 그대로·TACC 대기(1)·브레이크 뗌·
 // KOVA kova_teslaautocruiseimpl_1211: 악셀 밟음 또는 뗀 지 0.5 s 안·앞 흉내·진짜 누름 뒤 1 s 넘음. 허락은 TACC 오름에서만(그대로). 칸은 현대 칸을 같이 씀.
+// KOVA kova_teslabrakeresume_1220 (janpoo 12/20 21:57:38 'A', 22:02:37 '진행해', plan 1584194139782651925): or the brake was released
+// while moving (ESP_vehicleStandstillSts 0, vehicle_moving) within TESLA_AUTO_CRUISE_GAS_US; every other condition as before.
+// KOVA kova_teslabrakeresume_1220: 또는 달리다 브레이크를 뗀 지 0.5 s 안(그 밖 조건 그대로, 칸은 현대 칸 hyundai_cam_hda_seen/_ts 를 같이 씀).
 #define TESLA_AUTO_CRUISE_GAS_US 500000U
 #define TESLA_AUTO_CRUISE_GAP_US 1000000U
 
@@ -116,13 +119,16 @@ static bool tesla_auto_cruise_press_ok(const CANPacket_t *msg) {
   // hyundai_gas_*: the accelerator, hyundai_can_host_main_*: our last press, hyundai_can_driver_main_*: the real driver press
   const bool gas_recent = safety.gas_pressed ||
                           (safety.hyundai_gas_seen && (safety_get_ts_elapsed(safety_ts, safety.hyundai_gas_ts) < TESLA_AUTO_CRUISE_GAS_US));
+  // KOVA kova_teslabrakeresume_1220: hyundai_cam_hda_*: the last brake release while moving (tesla_rx_hook) / 달리며 브레이크 뗀 시각
+  const bool brake_release_recent = safety.hyundai_cam_hda_seen &&
+                                    (safety_get_ts_elapsed(safety_ts, safety.hyundai_cam_hda_ts) < TESLA_AUTO_CRUISE_GAS_US);
   const bool host_gap = !safety.hyundai_can_host_main_seen ||
                         (safety_get_ts_elapsed(safety_ts, safety.hyundai_can_host_main_ts) >= TESLA_AUTO_CRUISE_GAP_US);
   const bool driver_gap = !safety.hyundai_can_driver_main_seen ||
                           (safety_get_ts_elapsed(safety_ts, safety.hyundai_can_driver_main_ts) >= TESLA_AUTO_CRUISE_GAP_US);
   // hyundai_scc_main_on: DI_cruiseState STANDBY (tesla_rx_hook)
   return tesla_auto_cruise_enabled() && frame_ok && safety.hyundai_scc_main_on && !safety.cruise_engaged_prev &&
-         !safety.brake_pressed && gas_recent && host_gap && driver_gap;
+         !safety.brake_pressed && (gas_recent || brake_release_recent) && host_gap && driver_gap;
 }
 
 // KOVA kova_teslatick_1219 (janpoo 12/19 17:19:10 '1. A', 17:27:18 '추천대로 진행해봐' = plan 1583761776565293089, 'up only'): the cruise
@@ -272,7 +278,14 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
 
   // Brake pressed
   if (msg_matches(msg, 0x145U, 0U)) {
+    const bool tesla_brake_was_pressed = safety.brake_pressed;  // KOVA kova_teslabrakeresume_1220: before this frame / 이 장 앞 값
     safety.brake_pressed = ((msg->data[3] >> 5) & 0x03U) == 2U;
+    // KOVA kova_teslabrakeresume_1220 (janpoo 12/20 22:02:37 '진행해'): the time of a brake release while moving (vehicle_moving from
+    // ESP_B), for the automatic cruise press. KOVA kova_teslabrakeresume_1220: 움직이는 중 브레이크를 뗀 시각(자동 크루즈 누름용)
+    if (tesla_auto_cruise_enabled() && tesla_brake_was_pressed && !safety.brake_pressed && safety.vehicle_moving) {
+      safety.hyundai_cam_hda_seen = true;
+      safety.hyundai_cam_hda_ts = safety_ts;
+    }
   }
 
   // Cruise and Autopark/Summon state
@@ -559,6 +572,11 @@ static safety_config tesla_init(uint16_t param) {
   // we need to assume Autopark/Summon on startup since DI_state is a low freq msg.
   // this is so that we don't fault if starting while these systems are active
   safety.tesla_autopark = true;
+
+  // KOVA kova_teslabrakeresume_1220: no brake release while moving seen yet (set_hooks_copy zeroed the state before this init)
+  // KOVA kova_teslabrakeresume_1220: 달리며 브레이크 뗀 시각 없음으로 시작(set_hooks_copy 가 먼저 0 으로 만듦)
+  safety.hyundai_cam_hda_seen = false;
+  safety.hyundai_cam_hda_ts = 0U;
 
   static const RxCheck tesla_model3_y_rx_checks[] = {
     {.msg = {{0x2b9, 2, 8, 25U, .max_counter = 7U, .ignore_quality_flag = true}, { 0 }, { 0 }}},    // DAS_control
