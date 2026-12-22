@@ -80,8 +80,8 @@ class CarController(CarControllerBase):
 
         if CC.latActive:
           hca_enabled = True
-          # KOVA VW MEB (carrot, infiniteCable2): the curvature openpilot asks for goes to the rack as it is, only rate/accel limited
-          apply_curvature = actuators.curvature
+          # compensate the gap between measured and current curvature
+          apply_curvature = actuators.curvature + (CS.curvature_meas - CC.currentCurvature)
           apply_curvature = self.CCP.CURVATURE_LIMITS.apply_limits(apply_curvature, self.apply_curvature_last, CS.out.vEgoRaw, CS.curvature_meas,
                                                                    CC.latActive, self.CCP.STEER_STEP)
 
