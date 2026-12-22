@@ -490,6 +490,8 @@ class CarController(CarControllerBase):
     self.lane_hold = hyundaicanfd.LcaIconHold()  # kova_lfapress2_1202: cluster lane lines change after 1 s
     # KOVA kova_hudcurve_1222: the cluster lane curvature source while openpilot steers (the camera's unless 0 for over 2 s)
     # KOVA kova_hudcurve_1222: 조향 중 계기판 굽음 출처(카메라 굽음이 2초 넘게 0 일 때만 콤마 값)
+    # KOVA kova_hudcurve_1222_lc (janpoo 12/22 16:04 B): once the camera drew one, always the camera's (no 2 s)
+    # KOVA kova_hudcurve_1222_lc: 시동 뒤 카메라 굽음을 한 번이라도 봤으면 늘 카메라 값, 한 번도 없을 때만 콤마 값
     self.lane_curvature_source = hyundaicanfd.LaneCurvatureSource(DT_CTRL)
     self.lfa_stock_nanos_last = 0
     self.lfa_hands_off_hold = LfaHandsOffHold()  # kova_beepfix_1204: the CCNC_0x161 copy chime check 0.3 s after the stock LFA
@@ -994,6 +996,8 @@ class CarController(CarControllerBase):
         # stock HDA sync (hyundaicanfd.ccnc_curvature); otherwise the camera's (panda puts it into ADRV_0x1ea too)
         # KOVA kova_hudcurve_1222 (janpoo 12/22 'A'): the camera's while it draws one or drew one within 2 s, else the openpilot
         # curvature (hyundaicanfd.LaneCurvatureSource). KOVA kova_hudcurve_1222: 카메라 굽음이 있으면(0 된 뒤 2초 안 포함) 카메라 값
+        # KOVA kova_hudcurve_1222_lc (janpoo 12/22 16:04 B): the camera's in every case once it drew one since the start, ours
+        # only while it never did. KOVA kova_hudcurve_1222_lc: 한 번이라도 본 뒤로는 늘 카메라 값
         lane_curvature = None
         if CC.latActive and self.stock_hda_sync is not None and hyundaicanfd.DRAW_LANE_CURVATURE:
           lane_curvature = self.lane_curvature_source.lane_curvature(self.frame, CC.actuators.curvature, CS.out.vEgo)

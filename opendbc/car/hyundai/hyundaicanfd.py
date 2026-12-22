@@ -481,7 +481,17 @@ def ccnc_curvature_value(size, direction):
 # 0 아닌 적 없으면 그때만 콤마 값(ccnc_curvature — 12/02 B안: 카메라 HDA 가 꺼지면 카메라가 굽음을 안 줌). 콤마 값은 차가
 # 약 0.2초 앞에 돌 곡률이라 카메라(약 0.9초 앞)보다 약 0.8초 늦게 휨(장푸 콤마 기록 조각 14·16: 0.84·0.40초). '마지막 0 아님'은
 # 조향 여부와 상관없이 카메라 새 장마다 컨트롤러 frame 으로 고침. 판다 그대로.
-LANE_CURVATURE_CAMERA_HOLD = 2.0  # s
+# KOVA kova_hudcurve_1222_lc (janpoo 12/22 16:04 '모든 상황에서 순정 카메라 값을 쓰는데 정보가 안들어올때만 콤마 값', plan B): the hold is
+# now for ever (LANE_CURVATURE_CAMERA_HOLD None): once the camera drew a curvature since the controller started (after ignition),
+# the copy keeps the camera's in every case, its 0 as well however long (a lane change, a straight road), and the openpilot
+# curvature only while the camera never drew one (its HDA off since the start, the kova_hdaset_1202 reason). The 2 s hold put the
+# openpilot S of a lane change on the cluster (rlog 0000084e--25262d68b6 16, about 5 s of left 7 then right 7, camera straight).
+# Replay of rlogs 14 and 16 (open loop): the same as the camera in 1,194 and 1,193 of 1,200 copies (f0c630bbe 1,074 and 937),
+# in the two lane change windows of 16 (1 s before to 10 s after the blinker) 262 + 259 of 269 + 259 (f0c630bbe 209 + 84).
+# KOVA kova_hudcurve_1222_lc: 시동 뒤(컨트롤러 시작 뒤) 카메라가 굽음을 한 번이라도 줬으면 그 뒤로는 모든 상황에서 카메라 값(0 이 몇 초든
+# 0 그대로 — 차로 변경·직선 포함), 한 번도 안 줬을 때만 콤마 값(카메라 HDA 가 처음부터 꺼짐 — 12/02 까닭). 2초 유지는 차로 변경
+# 때 콤마 S자(조각 16 약 5초 왼 7 → 오른 7)를 그렸음. 장푸님 12/22 16:04 B. 판다 그대로.
+LANE_CURVATURE_CAMERA_HOLD = None  # s, None = for ever (kova_hudcurve_1222_lc B; f0c630bbe 2.0)
 
 
 def ccnc_curvature_size(value):
@@ -493,10 +503,12 @@ class LaneCurvatureSource:
   """Which cluster lane curvature our CCNC_0x161 copy draws while openpilot steers (kova_hudcurve_1222): the camera's while its
   size is not 0 or was not 0 within hold seconds, else the openpilot curvature (ccnc_curvature). update() with every new camera
   frame (steering or not); lane_curvature() gives (size, direction) for the copy, or None to keep the camera's.
-  KOVA kova_hudcurve_1222: 카메라 새 장마다 update(조향 여부 상관없음), 사본엔 lane_curvature()(None = 카메라 값 그대로)."""
+  kova_hudcurve_1222_lc (B): hold None, the default, = once the camera drew one, always the camera's (hold 2.0 = f0c630bbe).
+  KOVA kova_hudcurve_1222: 카메라 새 장마다 update(조향 여부 상관없음), 사본엔 lane_curvature()(None = 카메라 값 그대로).
+  KOVA kova_hudcurve_1222_lc: 기본 hold None = 한 번이라도 본 뒤로는 늘 카메라 값."""
 
   def __init__(self, dt, hold=LANE_CURVATURE_CAMERA_HOLD):
-    self.hold_frames = int(round(hold / dt))
+    self.hold_frames = None if hold is None else int(round(hold / dt))  # kova_hudcurve_1222_lc: None = for ever
     self.camera_frame = None  # the controller frame of the newest camera frame whose curvature size was not 0
 
   def update(self, frame, camera_size):
@@ -504,7 +516,9 @@ class LaneCurvatureSource:
       self.camera_frame = frame
 
   def camera(self, frame):
-    return self.camera_frame is not None and frame - self.camera_frame <= self.hold_frames
+    if self.camera_frame is None:
+      return False
+    return self.hold_frames is None or frame - self.camera_frame <= self.hold_frames
 
   def lane_curvature(self, frame, curvature, v_ego):
     if self.camera(frame):

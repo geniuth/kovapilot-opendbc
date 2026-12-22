@@ -79,9 +79,10 @@ def copies(out):
 
 class TestLaneCurvatureSource(unittest.TestCase):
   def test_hold_and_switch(self):
-    self.assertEqual(hyundaicanfd.LANE_CURVATURE_CAMERA_HOLD, 2.0)
+    # kova_hudcurve_1222_lc (janpoo 12/22 16:04 B): the hold is for ever (None; before 2.0 s, 200 frames)
+    self.assertIsNone(hyundaicanfd.LANE_CURVATURE_CAMERA_HOLD)
     self.assertTrue(hyundaicanfd.DRAW_LANE_CURVATURE)
-    self.assertEqual(hyundaicanfd.LaneCurvatureSource(DT_CTRL).hold_frames, 200)
+    self.assertIsNone(hyundaicanfd.LaneCurvatureSource(DT_CTRL).hold_frames)
 
   def test_size_of_the_value(self):
     for size in range(16):
@@ -94,12 +95,13 @@ class TestLaneCurvatureSource(unittest.TestCase):
     src.update(100, 5)
     for frame in (101, 150, 299):
       src.update(frame, 0)
-    for frame, camera in ((100, True), (199, True), (299, True), (300, True), (301, False), (1000, False)):
+    # kova_hudcurve_1222_lc (B): once the camera drew one (frame 100) the camera's in every later frame (before ours from 301)
+    for frame, camera in ((100, True), (199, True), (299, True), (300, True), (301, True), (1000, True)):
       self.assertEqual(src.lane_curvature(frame, LEFT_7, 20.0), None if camera else (7, 0), frame)
     src.update(1000, 1)
     self.assertIsNone(src.lane_curvature(1000, LEFT_7, 20.0))
     self.assertIsNone(src.lane_curvature(1200, LEFT_7, 20.0))
-    self.assertEqual(src.lane_curvature(1201, LEFT_7, 20.0), (7, 0))
+    self.assertIsNone(src.lane_curvature(1201, LEFT_7, 20.0))  # kova_hudcurve_1222_lc (B): the camera's (before (7, 0))
 
   def test_hold_0_switches_at_once(self):
     # hold 0 (the replay's plan 'a' only): the camera's only in the frame of a camera size other than 0
@@ -134,8 +136,8 @@ class TestLaneCurvatureController(unittest.TestCase):
       out = self._copies(camera)
       for f in (105, 150, 200, 250, 299, 300):  # up to 1.99 s and 2.00 s after: the camera's 0
         self.assertEqual(out[f], zero, (zero, f))
-      for f in (301, 350, 600):  # 2.01 s after and later: ours
-        self.assertEqual(out[f], OURS, (zero, f))
+      for f in (301, 350, 600):  # 2.01 s after and later: kova_hudcurve_1222_lc (B) still the camera's 0 (before ours)
+        self.assertEqual(out[f], zero, (zero, f))
 
   def test_camera_never_drew_one(self):
     out = self._copies({f: 0 for f in range(5, 300, 5)})
@@ -150,7 +152,7 @@ class TestLaneCurvatureController(unittest.TestCase):
     self.assertEqual({out[f] for f in range(5, 255, 5)}, {OURS})
     self.assertEqual(out[255], 19)
     self.assertEqual({out[f] for f in range(260, 456, 5)}, {0})  # within 2 s of frame 255
-    self.assertEqual({out[f] for f in range(460, 600, 5)}, {OURS})
+    self.assertEqual({out[f] for f in range(460, 600, 5)}, {0})  # kova_hudcurve_1222_lc (B): also later (before {OURS})
 
   def test_record_kept_while_not_steering(self):
     # openpilot cruise engaged without steering up to frame 150 (copies keep the camera's), the camera size 9 up to frame 100,
@@ -160,7 +162,7 @@ class TestLaneCurvatureController(unittest.TestCase):
     out = self._copies(camera, lat_active=lambda f: f >= 150)
     self.assertEqual({out[f] for f in range(5, 101, 5)}, {9})
     self.assertEqual({out[f] for f in range(105, 301, 5)}, {0})
-    self.assertEqual({out[f] for f in range(305, 500, 5)}, {OURS})
+    self.assertEqual({out[f] for f in range(305, 500, 5)}, {0})  # kova_hudcurve_1222_lc (B): the camera's 0 (before {OURS})
 
   def test_camera_when_not_steering_or_without_sync(self):
     camera = {f: 0 for f in range(5, 500, 5)}
@@ -209,7 +211,7 @@ class TestLaneCurvatureController(unittest.TestCase):
         changed = {i for i in range(len(before)) if before[i] != after[i]}
         self.assertTrue(changed <= (CURVATURE_BITS | CHECKSUM_BITS), (frame, changed - CURVATURE_BITS - CHECKSUM_BITS))
         steering_sync = frame >= 1 and lat[frame]
-        kept = steering_sync and last_drawn is not None and frame - last_drawn <= 200
+        kept = steering_sync and last_drawn is not None  # kova_hudcurve_1222_lc (B): for ever (before frame - last_drawn <= 200)
         if kept:
           camera_kept += 1
           self.assertEqual(raw_curvature(a[1]), camera[frame], frame)
