@@ -129,9 +129,11 @@ class TestCurvatureController(unittest.TestCase):
     raws = self._copies(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC, True, True, -0.0021)
     self.assertGreater(len(raws), 3)
     # the first copy comes before the sync exists (created at the first frame), then ours: left 7
-    self.assertEqual(raws[1:], [7] * (len(raws) - 1))
+    # KOVA kova_hudcurve_1222 (janpoo 12/22 'A'): the camera draws size 9 here, so the copy keeps the camera's (9) also while
+    # openpilot steers; ours only after the camera size is 0 for over 2 s (test_hyundai_lane_curvature_1222)
+    self.assertEqual(raws[1:], [9] * (len(raws) - 1))
     raws = self._copies(ALTERNATIVE_EXPERIENCE.STOCK_HDA_SYNC, True, True, 0.0021)
-    self.assertEqual(raws[1:], [6 | 16] * (len(raws) - 1))
+    self.assertEqual(raws[1:], [9] * (len(raws) - 1))  # kova_hudcurve_1222: the camera's (before: ours, 6 | 16)
 
   def test_camera_curvature_when_not_steering(self):
     # openpilot cruise engaged without steering: the copy keeps the camera's curvature

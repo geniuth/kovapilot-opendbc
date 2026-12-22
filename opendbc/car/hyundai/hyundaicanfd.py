@@ -467,6 +467,51 @@ def ccnc_curvature_value(size, direction):
   return (raw - 32 if raw >= 16 else raw) + 15
 
 
+# KOVA kova_hudcurve_1222 (janpoo 12/22 09:28 'A', 09:52 approved): while openpilot steers, the cluster lane curvature is the
+# camera's again whenever the camera draws one (CCNC_0x161 LANELINE_CURVATURE size, byte 12 bits 4-7, not 0) or drew one within
+# LANE_CURVATURE_CAMERA_HOLD seconds; only when the camera size has been 0 for longer (or was never other than 0 since the
+# controller started) the openpilot curvature (ccnc_curvature, kova_hdaset_1202 plan B: the camera draws none while its HDA is
+# off). The openpilot curvature (carControl.actuators.curvature, the curvature the car turns about 0.2 s ahead) bent the lanes
+# about 0.8 s after the camera, which looks about 0.9 s ahead (hudcurve_1222, rlogs 0000084e--25262d68b6 14 and 16: 0.84 s and
+# 0.40 s later). The hold keeps short camera zeros (a straight bit between bends, a lane lost for a moment) on the camera's.
+# The record is kept with every new camera frame, steering or not, on the controller frame clock. Panda is unchanged (it puts the
+# 5 bits of our copy into the camera frames it forwards, CCNC_0x161 and ADRV_0x1ea).
+# KOVA kova_hudcurve_1222: 콤마 조향 중 계기판 차선 굽음 = 카메라 굽음 크기(0x161 바이트 12 비트 4~7)가 0 아니면 카메라 값,
+# 0 이어도 마지막으로 0 아니었던 때부터 LANE_CURVATURE_CAMERA_HOLD 초 안이면 카메라 값(0), 그보다 오래 0 이거나 켠 뒤 한 번도
+# 0 아닌 적 없으면 그때만 콤마 값(ccnc_curvature — 12/02 B안: 카메라 HDA 가 꺼지면 카메라가 굽음을 안 줌). 콤마 값은 차가
+# 약 0.2초 앞에 돌 곡률이라 카메라(약 0.9초 앞)보다 약 0.8초 늦게 휨(장푸 콤마 기록 조각 14·16: 0.84·0.40초). '마지막 0 아님'은
+# 조향 여부와 상관없이 카메라 새 장마다 컨트롤러 frame 으로 고침. 판다 그대로.
+LANE_CURVATURE_CAMERA_HOLD = 2.0  # s
+
+
+def ccnc_curvature_size(value):
+  """The size (0-15, byte 12 bits 4-7) in the DBC value of CCNC_0x161 LANELINE_CURVATURE (ccnc_curvature_value reversed)."""
+  return ((int(round(value)) - 15) & 0x1F) & 0xF
+
+
+class LaneCurvatureSource:
+  """Which cluster lane curvature our CCNC_0x161 copy draws while openpilot steers (kova_hudcurve_1222): the camera's while its
+  size is not 0 or was not 0 within hold seconds, else the openpilot curvature (ccnc_curvature). update() with every new camera
+  frame (steering or not); lane_curvature() gives (size, direction) for the copy, or None to keep the camera's.
+  KOVA kova_hudcurve_1222: 카메라 새 장마다 update(조향 여부 상관없음), 사본엔 lane_curvature()(None = 카메라 값 그대로)."""
+
+  def __init__(self, dt, hold=LANE_CURVATURE_CAMERA_HOLD):
+    self.hold_frames = int(round(hold / dt))
+    self.camera_frame = None  # the controller frame of the newest camera frame whose curvature size was not 0
+
+  def update(self, frame, camera_size):
+    if camera_size:
+      self.camera_frame = frame
+
+  def camera(self, frame):
+    return self.camera_frame is not None and frame - self.camera_frame <= self.hold_frames
+
+  def lane_curvature(self, frame, curvature, v_ego):
+    if self.camera(frame):
+      return None
+    return ccnc_curvature(curvature, v_ego)
+
+
 class LcaIconHold:
   """The (left, right) LCA icons shown: a side takes a new value once it has been the live value for LCA_ICON_HOLD_NS."""
   def __init__(self):

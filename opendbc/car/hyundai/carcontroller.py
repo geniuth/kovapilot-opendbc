@@ -488,6 +488,9 @@ class CarController(CarControllerBase):
     self.adrv_1ea = None
     self.lca_hold = hyundaicanfd.LcaIconHold()  # kova_txfix_1202: cluster LCA icons change after 1 s
     self.lane_hold = hyundaicanfd.LcaIconHold()  # kova_lfapress2_1202: cluster lane lines change after 1 s
+    # KOVA kova_hudcurve_1222: the cluster lane curvature source while openpilot steers (the camera's unless 0 for over 2 s)
+    # KOVA kova_hudcurve_1222: 조향 중 계기판 굽음 출처(카메라 굽음이 2초 넘게 0 일 때만 콤마 값)
+    self.lane_curvature_source = hyundaicanfd.LaneCurvatureSource(DT_CTRL)
     self.lfa_stock_nanos_last = 0
     self.lfa_hands_off_hold = LfaHandsOffHold()  # kova_beepfix_1204: the CCNC_0x161 copy chime check 0.3 s after the stock LFA
     self.nav_road_nanos_last = 0
@@ -908,6 +911,11 @@ class CarController(CarControllerBase):
       # panda keeps the newest copy and uses it for the stock frames of the next 150 ms; without a copy the stock frame goes out.
       ccnc_161_nanos = getattr(CS, "ccnc_161_nanos", 0)
       ccnc_fresh = now_nanos is not None and 0 <= now_nanos - ccnc_161_nanos <= CCNC_COPY_MAX_AGE_NS
+      # KOVA kova_hudcurve_1222: every new camera CCNC_0x161 frame, steering or not, tells whether the camera draws a curvature
+      # KOVA kova_hudcurve_1222: 카메라 0x161 새 장마다(조향 여부 상관없음) 굽음 크기가 0 아닌지 기록
+      if ccnc_161_nanos != self.ccnc_161_nanos_last:
+        ccnc_161 = getattr(CS, "ccnc_161", None) or {}
+        self.lane_curvature_source.update(self.frame, hyundaicanfd.ccnc_curvature_size(ccnc_161.get("LANELINE_CURVATURE", 15)))
       # KOVA kova_beepfix_1204: every controller frame, the newest stock LFA frame that asked for the hands-off warning
       self.lfa_hands_off_hold.update(getattr(CS, "lfa_stock_nanos", 0),
                                      getattr(CS, "lfa_stock_frames", None) or [getattr(CS, "lfa_stock", {})])
@@ -984,9 +992,11 @@ class CarController(CarControllerBase):
           self.lane_hold.reset()
         # kova_hdaset_1202 (plan B): the cluster lane curvature from the openpilot curvature while openpilot steers, with the
         # stock HDA sync (hyundaicanfd.ccnc_curvature); otherwise the camera's (panda puts it into ADRV_0x1ea too)
+        # KOVA kova_hudcurve_1222 (janpoo 12/22 'A'): the camera's while it draws one or drew one within 2 s, else the openpilot
+        # curvature (hyundaicanfd.LaneCurvatureSource). KOVA kova_hudcurve_1222: 카메라 굽음이 있으면(0 된 뒤 2초 안 포함) 카메라 값
         lane_curvature = None
         if CC.latActive and self.stock_hda_sync is not None and hyundaicanfd.DRAW_LANE_CURVATURE:
-          lane_curvature = hyundaicanfd.ccnc_curvature(CC.actuators.curvature, CS.out.vEgo)
+          lane_curvature = self.lane_curvature_source.lane_curvature(self.frame, CC.actuators.curvature, CS.out.vEgo)
         # kova_lanemode2_1202: the cluster LKA icon shows the kovapilot lane centering while openpilot steers (the same
         # lateral_hud as the green LFA icon), else the camera's
         lka_icon = None
