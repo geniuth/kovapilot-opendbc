@@ -251,8 +251,10 @@ def _stock_hda_sync_supported(CP) -> bool:
 
 
 def driver_main_off_supported(CP) -> bool:
-  """The cars where a driver MAIN press turns openpilot cruise off (CarState.driver_main_off): the same cars as the sync."""
-  return stock_hda_sync_supported(CP)
+  """The cars where a driver MAIN press turns openpilot cruise off (CarState.driver_main_off): the same cars as the sync,
+  and the EV5 (buttons in 0x10B, nothing pressed towards the camera): panda keeps the same MAIN toggle on every angle steering car."""
+  return stock_hda_sync_supported(CP) or bool(
+    CP.brand == "hyundai" and CP.openpilotLongitudinalControl and kova_flags(CP) & HyundaiKovaFlags.CANFD_ALT2_BUTTONS)
 
 
 def stock_hda_sync_enabled(CP) -> bool:

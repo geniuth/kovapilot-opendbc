@@ -6,6 +6,7 @@ from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR, group3_present
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the KOVA flags are in CarParams.kovaFlags
 # KOVA kova_adrvonly2_1210: 우리 표시(각도 조향·종방향 후보·레이더 묶음 3·0x162·SPAS 깜빡이)는 kovaFlags 칸에서 세우고 읽음
 from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.hyundai.values import CANFD_ALT2_BUTTONS_MESSAGE, canfd_required_messages  # KOVA EV5
 from opendbc.car.kova_flags import kova_flags
 from opendbc.car.hyundai.radar_scc_moved import RadarSccKept, apply_radar_scc_moved, radar_scc_longitudinal_rests
 from opendbc.car.hyundai.radar_scc_moved import SccRxHint, apply_scc_rx_hint  # KOVA kova_seltos_buscache_1220
@@ -144,19 +145,25 @@ class CarInterface(CarInterfaceBase):
       lka_steering = 0x50 in fingerprint[cam_can] or 0x110 in fingerprint[cam_can]
       CAN = CanBus(None, fingerprint, lka_steering)
 
-      def messages_match(required_messages):
+      # KOVA EV5: the driver's buttons are in 0x10B on this car (values.py CANFD_ALT2_BUTTONS_MESSAGE). No other car is changed.
+      # KOVA EV5: EV5 만 버튼을 0x10B 에서 읽음. 다른 차는 그대로.
+      alt2_buttons = candidate == CAR.KIA_EV5 and fingerprint[CAN.ECAN].get(CANFD_ALT2_BUTTONS_MESSAGE.address) == CANFD_ALT2_BUTTONS_MESSAGE.dlc
+
+      def messages_match(profile):
         return all(
           fingerprint[getattr(CAN, requirement.role.value)].get(requirement.address) == requirement.dlc
-          for requirement in required_messages
+          for requirement in canfd_required_messages(profile, alt2_buttons)
         )
 
       # Angle steering, and openpilot longitudinal on angle steering cars, follow the messages the car
       # sends (bus, address and length), not the platform or its firmware versions. panda safety's angle
       # steering mode does not accept LKA steering message cars.
-      if not lka_steering and messages_match(CANFD_ANGLE_STEERING_PROFILE.required_messages):
+      if not lka_steering and messages_match(CANFD_ANGLE_STEERING_PROFILE):
         ret.kovaFlags |= HyundaiKovaFlags.CANFD_ANGLE_STEERING.value
+        if alt2_buttons:
+          ret.kovaFlags |= HyundaiKovaFlags.CANFD_ALT2_BUTTONS.value
         longitudinal_profile = CANFD_ANGLE_LONGITUDINAL_PROFILE
-        if longitudinal_profile.configured and messages_match(longitudinal_profile.required_messages):
+        if longitudinal_profile.configured and messages_match(longitudinal_profile):
           ret.kovaFlags |= HyundaiKovaFlags.CANFD_LONGITUDINAL_CANDIDATE.value
 
       ret.alphaLongitudinalAvailable = not (ret.flags & HyundaiFlags.CANFD_NO_RADAR_DISABLE)
@@ -193,7 +200,7 @@ class CarInterface(CarInterfaceBase):
           ret.flags |= HyundaiFlags.CANFD_LKA_STEER_MSG_ALT.value
       else:
         # no LKA steering
-        if 0x1cf not in fingerprint[CAN.ECAN]:
+        if 0x1cf not in fingerprint[CAN.ECAN] or ret.kovaFlags & HyundaiKovaFlags.CANFD_ALT2_BUTTONS:
           ret.flags |= HyundaiFlags.CANFD_ALT_BUTTONS.value
         if not ret.flags & HyundaiFlags.CANFD_RADAR_SCC:
           ret.flags |= HyundaiFlags.CANFD_CAMERA_SCC.value
@@ -215,7 +222,9 @@ class CarInterface(CarInterfaceBase):
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_LKA_STEER_MSG.value
         if ret.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT:
           ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_LKA_STEER_MSG_ALT.value
-      if ret.flags & HyundaiFlags.CANFD_ALT_BUTTONS:
+      if ret.kovaFlags & HyundaiKovaFlags.CANFD_ALT2_BUTTONS:
+        ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_ALT2_BUTTONS.value
+      elif ret.flags & HyundaiFlags.CANFD_ALT_BUTTONS:
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_ALT_BUTTONS.value
       if ret.flags & HyundaiFlags.CANFD_CAMERA_SCC:
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CAMERA_SCC.value
@@ -359,7 +368,8 @@ class CarInterface(CarInterfaceBase):
       # the shared code chose (test_hyundai_k8 pins them for every other platform).
       # KOVA: 각도 프로필이 안 맞는 EV9(HDA2 LKAS_ALT 꼴·0xCB 없음·길이 하나 다름)는 대시캠만. dashcamOnly만 켜고(card가 passive·
       # noOutput으로 돌림) safetyConfigs·종방향 칸은 공통 판단 그대로 둔다.
-      if candidate == CAR.KIA_EV9 and not ret.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
+      # KOVA EV5: the same for the EV5, whose MDPS is steered by angle in carrot too.
+      if candidate in (CAR.KIA_EV9, CAR.KIA_EV5) and not ret.kovaFlags & HyundaiKovaFlags.CANFD_ANGLE_STEERING:
         ret.dashcamOnly = True
 
     return ret

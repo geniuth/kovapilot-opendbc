@@ -236,6 +236,7 @@ MIGRATION = {
   "KIA STINGER 2022": HYUNDAI.KIA_STINGER_2022,
   "KIA CEED INTRO ED 2019": HYUNDAI.KIA_CEED,
   "KIA EV6 2022": HYUNDAI.KIA_EV6,
+  "KIA EV5 (OV1)": HYUNDAI.KIA_EV5,  # KOVA EV5: carrot's name
   "KIA EV9 (MV)": HYUNDAI.KIA_EV9,  # KOVA kova_ev9impl_1205: carrot's name
   # KOVA kova_carrotcarsimpl_1207: carrot's names (carrot abbe9fa5 opendbc_repo/opendbc/car/fingerprints.py:182, 201, 213, 230)
   "HYUNDAI AZERA 7TH GEN": HYUNDAI.HYUNDAI_AZERA_7TH_GEN,

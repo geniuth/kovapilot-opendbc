@@ -42,6 +42,11 @@
   HYUNDAI_CANFD_COMMON_RX_CHECKS(pt_bus)                                                                                                         \
   {.msg = {{0x1aa, (pt_bus), 16, 50U, .ignore_checksum = true, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
+// KOVA EV5: steering wheel buttons in 0x10B (about 25 Hz, the counter goes up by two): the checksum is checked
+#define HYUNDAI_CANFD_ALT2_BUTTONS_RX_CHECKS(pt_bus)                                                                        \
+  HYUNDAI_CANFD_COMMON_RX_CHECKS(pt_bus)                                                                                    \
+  {.msg = {{0x10b, (pt_bus), 16, 25U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},                 \
+
 // SCC_CONTROL (from ADAS unit or camera)
 #define HYUNDAI_CANFD_SCC_ADDR_CHECK(scc_bus)                                                                            \
   {.msg = {{0x1a0, (scc_bus), 32, 50U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
@@ -900,7 +905,7 @@ static bool hyundai_canfd_pedal_resume_enabled(void) {
 // its release like SET, with the brake released, cruise available and no other cruise or LFA button in the press.
 // If the two toggles ever differ, the next press while engaged lines them up again; a disagreeing press allows
 // nothing the host does not ask for (heartbeat check), or the host start gets no authority and waits.
-// (angle steering is only set up with camera SCC and the standard buttons, see hyundai_canfd_init; the same cars as the
+// (angle steering is only set up with camera SCC and the standard buttons or, KOVA EV5, the 0x10B buttons, see hyundai_canfd_init; the same cars as the
 // host driver_main_off_supported)
 static bool hyundai_canfd_main_cruise_enabled(void) {
   return hyundai_canfd_pedal_resume_enabled() && safety_setup.hyundai_canfd_angle_steering;
@@ -1522,7 +1527,9 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   }
 
   // cruise buttons
-  const unsigned int button_addr = safety_setup.hyundai_canfd_alt_buttons ? 0x1aaU : 0x1cfU;
+  const unsigned int alt_button_addr = safety_setup.hyundai_canfd_alt2_buttons ? 0x10bU : 0x1aaU;
+  const bool alt_button_msg = safety_setup.hyundai_canfd_alt_buttons || safety_setup.hyundai_canfd_alt2_buttons;
+  const unsigned int button_addr = alt_button_msg ? alt_button_addr : 0x1cfU;
   if (msg_matches(msg, button_addr, pt_bus)) {
     bool main_button = false;
     bool lfa_button = false;
@@ -1533,6 +1540,12 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
       lfa_button = GET_BIT(msg, 23U);
       safety.hyundai_hda_driver_seen = true;
       safety.hyundai_hda_driver_pressed = (msg->data[2] != 0U) || !hyundai_canfd_buttons_other_bits_idle(msg);
+    } else if (safety_setup.hyundai_canfd_alt2_buttons) {
+      // KOVA EV5: CRUISE_BUTTONS (byte 10 bits 0-3): 1 RES, 2 SET, 4 CANCEL, 8 MAIN; LFA is byte 10 bit 7
+      const uint8_t alt2_button = msg->data[10] & 0xFU;
+      main_button = alt2_button == 8U;
+      cruise_button = main_button ? 0U : alt2_button;
+      lfa_button = GET_BIT(msg, 87U);
     } else {
       cruise_button = (msg->data[4] >> 4) & 0x7U;
       main_button = GET_BIT(msg, 34U);
@@ -1890,7 +1903,9 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     bool allowed = (is_cancel && safety.cruise_engaged_prev) || (is_resume && safety.controls_allowed);
     // angle steering sends 0x1CF only for stock HDA sync with openpilot longitudinal or stock automatic cruise with stock
     // longitudinal (bus 2 only, see the TX lists), never cancel, resume only as a camera set speed step while moving
-    if (safety_setup.hyundai_canfd_angle_steering) {
+    if (safety_setup.hyundai_canfd_alt2_buttons) {
+      allowed = false;  // KOVA EV5: this car has no 0x1CF, nothing presses it
+    } else if (safety_setup.hyundai_canfd_angle_steering) {
       if (hyundai_canfd_hda_replace_enabled()) {
         // kova_hdasync_1201: kept, never sent itself; its button goes into the driver frames to the camera
         // (hyundai_canfd_fwd_replace_hook), where the press limits are counted
@@ -2068,6 +2083,8 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_CANFD_SPAS_BLINKER = 2048;
   const uint16_t HYUNDAI_PARAM_CANFD_ADRV_BLINK_HOLD = 4096;  // KOVA kova_adrvhold2_1209: 운전자 깜빡이 0x1EA 유지
 
+  const uint16_t HYUNDAI_PARAM_CANFD_ALT2_BUTTONS = 8192;  // KOVA EV5: buttons in 0x10B
+
   static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_TX_MSGS[] = {
     HYUNDAI_CANFD_LKA_STEER_MSG_COMMON_TX_MSGS(0, 1)
   };
@@ -2154,6 +2171,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   hyundai_common_init(param);
 
   safety_setup.hyundai_canfd_alt_buttons = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ALT_BUTTONS);
+  safety_setup.hyundai_canfd_alt2_buttons = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ALT2_BUTTONS);
   safety_setup.hyundai_canfd_lka_steer_msg_alt = GET_FLAG(param, HYUNDAI_PARAM_CANFD_LKA_STEER_MSG_ALT);
   safety_setup.hyundai_canfd_angle_steering = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ANGLE_STEERING);
   // the turn signal frames go to the car bus, bus 0 only on the camera SCC harness
@@ -2167,6 +2185,10 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   if (safety_setup.hyundai_canfd_angle_steering &&
       (!safety_setup.hyundai_camera_scc || safety_setup.hyundai_canfd_lka_steer_msg || safety_setup.hyundai_canfd_alt_buttons ||
        !safety_setup.hyundai_ev_gas_signal)) {
+    return (safety_config){NULL, 0, NULL, 0, true};  // NOLINT(readability/braces)
+  }
+  // KOVA EV5: the 0x10B buttons are only known on angle steering
+  if (safety_setup.hyundai_canfd_alt2_buttons && !safety_setup.hyundai_canfd_angle_steering) {
     return (safety_config){NULL, 0, NULL, 0, true};  // NOLINT(readability/braces)
   }
 
@@ -2200,8 +2222,43 @@ static safety_config hyundai_canfd_init(uint16_t param) {
       {.msg = {{0x161, 2, 32, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
       {.msg = {{0x12A, 2, 16, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     };
+    // KOVA EV5: the same four lists with the 0x10B buttons in place of 0x1CF
+    static const RxCheck hyundai_canfd_angle_alt2_rx_checks[] = {
+      HYUNDAI_CANFD_ALT2_BUTTONS_RX_CHECKS(0)
+      HYUNDAI_CANFD_SCC_ADDR_CHECK(2)
+      {.msg = {{0xCB, 2, 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    };
+    static const RxCheck hyundai_canfd_angle_alt2_long_rx_checks[] = {
+      HYUNDAI_CANFD_ALT2_BUTTONS_RX_CHECKS(0)
+      HYUNDAI_CANFD_SCC_ADDR_CHECK(2)
+      {.msg = {{0xCB, 2, 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x161, 2, 32, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    };
+    static const RxCheck hyundai_canfd_angle_alt2_hands_off_rx_checks[] = {
+      HYUNDAI_CANFD_ALT2_BUTTONS_RX_CHECKS(0)
+      HYUNDAI_CANFD_SCC_ADDR_CHECK(2)
+      {.msg = {{0xCB, 2, 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x12A, 2, 16, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    };
+    static const RxCheck hyundai_canfd_angle_alt2_long_hands_off_rx_checks[] = {
+      HYUNDAI_CANFD_ALT2_BUTTONS_RX_CHECKS(0)
+      HYUNDAI_CANFD_SCC_ADDR_CHECK(2)
+      {.msg = {{0xCB, 2, 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x161, 2, 32, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+      {.msg = {{0x12A, 2, 16, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    };
     const bool hands_off_clear = hyundai_canfd_stock_hands_off_clear_enabled();
-    if (safety_setup.hyundai_longitudinal && hands_off_clear) {
+    if (safety_setup.hyundai_canfd_alt2_buttons) {
+      if (safety_setup.hyundai_longitudinal && hands_off_clear) {
+        ret = BUILD_SAFETY_CFG(hyundai_canfd_angle_alt2_long_hands_off_rx_checks, HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS);
+      } else if (safety_setup.hyundai_longitudinal) {
+        ret = BUILD_SAFETY_CFG(hyundai_canfd_angle_alt2_long_rx_checks, HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS);
+      } else if (hands_off_clear) {
+        ret = BUILD_SAFETY_CFG(hyundai_canfd_angle_alt2_hands_off_rx_checks, HYUNDAI_CANFD_ANGLE_STEERING_TX_MSGS);
+      } else {
+        ret = BUILD_SAFETY_CFG(hyundai_canfd_angle_alt2_rx_checks, HYUNDAI_CANFD_ANGLE_STEERING_TX_MSGS);
+      }
+    } else if (safety_setup.hyundai_longitudinal && hands_off_clear) {
       ret = BUILD_SAFETY_CFG(hyundai_canfd_angle_long_hands_off_rx_checks, HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS);
     } else if (safety_setup.hyundai_longitudinal) {
       ret = BUILD_SAFETY_CFG(hyundai_canfd_angle_long_rx_checks, HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS);

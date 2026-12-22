@@ -109,7 +109,8 @@ def safety(CP):
 
 
 def other_canfd_platforms():
-  return [p for p in CAR if p.config.flags & HyundaiFlags.CANFD and str(p) != EV9_NAME]
+  # KOVA EV5: the EV5 reads the lamps like the EV9 (test_hyundai_ev5.py)
+  return [p for p in CAR if p.config.flags & HyundaiFlags.CANFD and str(p) not in (EV9_NAME, "KIA_EV5")]
 
 
 def run_blinkers(platform, values, frames=5):

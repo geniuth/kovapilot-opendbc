@@ -27,6 +27,7 @@ non_tested_cars = [
   GM.CHEVROLET_MALIBU,
   HYUNDAI.GENESIS_G90,
   HYUNDAI.HYUNDAI_IONIQ_9,  # passive route pending
+  HYUNDAI.KIA_EV5,  # KOVA EV5: carrot registered car, no EV5 route yet
   HYUNDAI.KIA_EV9,  # KOVA kova_ev9impl_1205: carrot registered car, no EV9 route yet
   # KOVA kova_carrotcarsimpl_1207: carrot registered cars, no route yet
   HYUNDAI.HYUNDAI_AZERA_7TH_GEN,

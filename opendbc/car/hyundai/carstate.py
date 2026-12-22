@@ -14,6 +14,7 @@ from opendbc.car.hyundai.stock_hda_sync import driver_main_off_supported
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
 from opendbc.car.hyundai.values import HyundaiKovaFlags
+from opendbc.car.hyundai.values import CANFD_ALT2_BUTTONS_MESSAGE  # KOVA EV5
 from opendbc.car.kova_flags import kova_flags
 from opendbc.car.interfaces import CarStateBase
 
@@ -55,6 +56,7 @@ CLUSTER_SPEED_MAX_DIFF_RATIO = 0.1
 STANDSTILL_THRESHOLD = 12 * 0.03125
 
 # Cancel button can sometimes be ACC pause/resume button, main button can also enable on some cars
+ALT2_MAIN_BUTTON = 8  # KOVA EV5: CRUISE_BUTTONS_ALT2 (0x10B) CRUISE_BUTTONS while MAIN is pressed
 ENABLE_BUTTONS = (Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL)
 BUTTONS_DICT = {Buttons.RES_ACCEL: ButtonType.accelCruise, Buttons.SET_DECEL: ButtonType.decelCruise,
                 Buttons.GAP_DIST: ButtonType.gapAdjustCruise, Buttons.CANCEL: ButtonType.cancel}
@@ -89,7 +91,10 @@ class CarState(CarStateBase):
     self.accelerator_msg_canfd = "ACCELERATOR" if CP.flags & HyundaiFlags.EV else \
                                  "ACCELERATOR_ALT" if CP.flags & HyundaiFlags.HYBRID else \
                                  "ACCELERATOR_BRAKE_ALT"
-    self.cruise_btns_msg_canfd = "CRUISE_BUTTONS_ALT" if CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS else \
+    # KOVA EV5: buttons in CRUISE_BUTTONS_ALT2 (0x10B): MAIN is value 8 of CRUISE_BUTTONS there
+    self.flag_alt2_buttons = bool(kova_flags(CP) & HyundaiKovaFlags.CANFD_ALT2_BUTTONS)
+    self.cruise_btns_msg_canfd = "CRUISE_BUTTONS_ALT2" if self.flag_alt2_buttons else \
+                                 "CRUISE_BUTTONS_ALT" if CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS else \
                                  "CRUISE_BUTTONS"
     self.is_metric = False
     self.buttons_counter = 0
@@ -444,7 +449,7 @@ class CarState(CarStateBase):
     if blinkers["USE_ALT_LAMP"]:
       # IONIQ 9: USE_ALT_LAMP is 1 and only the ALT lamps flash (2026-11-27 drive, LEFT/RIGHT_LAMP stay 0)
       left_lamp, right_lamp = left_lamp or blinkers["LEFT_LAMP_ALT"], right_lamp or blinkers["RIGHT_LAMP_ALT"]
-    elif self.CP.carFingerprint == CAR.KIA_EV9:
+    elif self.CP.carFingerprint in (CAR.KIA_EV9, CAR.KIA_EV5):  # KOVA EV5: carrot reads the EV5 the same way
       # KOVA kova_ev9impl_1205 (decision 5A): on the EV9 only, LAMP or LAMP_ALT even when USE_ALT_LAMP is 0, as carrot reads
       # every car (66a728ae carstate.py:2384; sunnypilot's EV9 branch reads the ALT lamps). No EV9 drive has been seen.
       # KOVA: EV9에서만 USE_ALT_LAMP가 0이어도 LAMP 또는 LAMP_ALT로 읽는다(carrot 방식). 다른 차는 그대로.
@@ -499,8 +504,13 @@ class CarState(CarStateBase):
     prev_cruise_buttons = self.cruise_buttons[-1]
     prev_main_buttons = self.main_buttons[-1]
     prev_lda_button = self.lda_button
-    self.cruise_buttons.extend(cp.vl_all[self.cruise_btns_msg_canfd]["CRUISE_BUTTONS"])
-    self.main_buttons.extend(cp.vl_all[self.cruise_btns_msg_canfd]["ADAPTIVE_CRUISE_MAIN_BTN"])
+    if self.flag_alt2_buttons:
+      buttons = [int(button) for button in cp.vl_all[self.cruise_btns_msg_canfd]["CRUISE_BUTTONS"]]
+      self.cruise_buttons.extend(Buttons.NONE if button == ALT2_MAIN_BUTTON else button for button in buttons)
+      self.main_buttons.extend(int(button == ALT2_MAIN_BUTTON) for button in buttons)
+    else:
+      self.cruise_buttons.extend(cp.vl_all[self.cruise_btns_msg_canfd]["CRUISE_BUTTONS"])
+      self.main_buttons.extend(cp.vl_all[self.cruise_btns_msg_canfd]["ADAPTIVE_CRUISE_MAIN_BTN"])
     self.lda_button = cp.vl[self.cruise_btns_msg_canfd]["LDA_BTN"]
     self.buttons_counter = cp.vl[self.cruise_btns_msg_canfd]["COUNTER"]
     ret.accFaulted = cp.vl["TCS"]["ACCEnable"] != 0  # 0 ACC CONTROL ENABLED, 1-3 ACC CONTROL DISABLED
@@ -567,6 +577,8 @@ class CarState(CarStateBase):
         # this message is 50Hz but the ECU frequently stops transmitting for ~0.5s
         ("CRUISE_BUTTONS", 1)
       ]
+    if kova_flags(CP) & HyundaiKovaFlags.CANFD_ALT2_BUTTONS:
+      msgs.append(("CRUISE_BUTTONS_ALT2", 1))  # KOVA EV5: about 25 Hz, the driver's buttons
     if CP.flags & HyundaiFlags.HAS_BSM:
       # This frame is bursty on the observed HDA2 topology. Decode blind-spot
       # state without making the entire powertrain parser invalid while quiet.
@@ -612,6 +624,8 @@ class CarState(CarStateBase):
       parsers[Bus.cam].message_states[0x161].ignore_counter = True
       parsers[Bus.cam].message_states[0x12A].ignore_counter = True
       parsers[Bus.cam].message_states[0x1E0].ignore_counter = True
+    if kova_flags(CP) & HyundaiKovaFlags.CANFD_ALT2_BUTTONS:
+      parsers[Bus.pt].message_states[CANFD_ALT2_BUTTONS_MESSAGE.address].ignore_counter = True  # its counter goes up by two
     if kova_flags(CP) & HyundaiKovaFlags.CANFD_SIDE_CELLS:
       # A counter gap in these read only frames must not invalidate the camera bus. Checksum failures still drop the frame.
       for addr in (0x161, 0x162):

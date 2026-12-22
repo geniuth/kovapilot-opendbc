@@ -86,6 +86,10 @@ class HyundaiSafetyFlags(IntFlag):
   # steering.driver_blinker_adrv_hold). 4096 = the bit above CANFD_SPAS_BLINKER (ALTERNATIVE_EXPERIENCE has only 1, 2, 4 left).
   # KOVA kova_adrvhold2_1209: 운전자 깜빡이 유지를 0x1EA 로(판다가 사본의 byte 3 비트 5·6 을 카메라 값에 OR). 시동마다 kovapilot 이 세움.
   CANFD_ADRV_BLINK_HOLD = 4096
+  # KOVA EV5: angle steering car whose steering wheel buttons come in CRUISE_BUTTONS_ALT2 (0x10B), not 0x1CF or 0x1AA.
+  # Only with CANFD_ANGLE_STEERING and without CANFD_ALT_BUTTONS (safety/modes/hyundai_canfd.h).
+  # KOVA EV5: 핸들 버튼이 0x10B 로 오는 각도 조향 차.
+  CANFD_ALT2_BUTTONS = 8192
 
 
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:
@@ -204,6 +208,10 @@ class HyundaiKovaFlags(IntFlag):
   STEER_TORQUE_LIMIT_320 = 128
   STEER_TORQUE_LIMIT_352 = 256
   STEER_TORQUE_LIMIT_384 = 512
+  # KOVA EV5: the driver's cruise, MAIN and LFA buttons are read from CRUISE_BUTTONS_ALT2 (0x10B, 16 bytes, car bus). Set only
+  # with CANFD_ANGLE_STEERING; HyundaiFlags.CANFD_ALT_BUTTONS is set too, so nothing presses 0x1CF towards the camera.
+  # KOVA EV5: 버튼을 0x10B 에서 읽는 차(각도 조향일 때만). 0x1CF 버튼 사본은 보내지 않음.
+  CANFD_ALT2_BUTTONS = 1024
 
 
 @dataclass
@@ -359,6 +367,20 @@ CANFD_ANGLE_LONGITUDINAL_PROFILE = HyundaiCanFDLongitudinalConfig(
     HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0x1CF, 8),
   ),
 )
+
+
+# KOVA EV5: in carrot's EV5 drives (docs/ev5_cluster_corner_display.md, 000000f3--f2596b8cdb and the f4 route) the driver's
+# buttons changed only in CRUISE_BUTTONS_ALT2 (0x10B, 16 bytes, about 25 Hz) on the car bus and 0x1AA stayed idle. This frame
+# takes the place of 0x1CF in the two profiles above.
+CANFD_STD_BUTTONS_ADDR = 0x1CF
+CANFD_ALT2_BUTTONS_MESSAGE = HyundaiCanFDMessageRequirement(HyundaiCanFDBusRole.ECAN, 0x10B, 16)
+
+
+def canfd_required_messages(profile: HyundaiCanFDSteeringConfig | HyundaiCanFDLongitudinalConfig, alt2_buttons: bool = False):
+  if not alt2_buttons:
+    return profile.required_messages
+  return tuple(CANFD_ALT2_BUTTONS_MESSAGE if message.address == CANFD_STD_BUTTONS_ADDR else message
+               for message in profile.required_messages)
 
 
 class CAR(Platforms):
@@ -755,6 +777,16 @@ class CAR(Platforms):
     CarSpecs(wheelbase=3.1, steerRatio=16.02),
     flags=HyundaiFlags.EV,
   )
+  # KOVA EV5: the Kia EV5 (OV1) as carrot registers it (carrot abbe9fa5 values.py:669-675: mass 2095 kg, wheelbase 2.75 m,
+  # steer ratio 16, tire stiffness 0.65, harness hyundai_p, flags EV | ANGLE_CONTROL). Angle steering and longitudinal follow
+  # the messages the car sends, like the IONIQ 9 and the EV9, with the buttons from 0x10B (CANFD_ALT2_BUTTONS_MESSAGE).
+  # carrot has no EV5 firmware rows, so it is recognized by its platform code (PLATFORM_CODE_ONLY). Not driven with this code.
+  # KOVA EV5: carrot 등록값. 조향·종방향은 차가 보내는 메시지로 정함. 실차 확인 전.
+  KIA_EV5 = HyundaiCanFDPlatformConfig(
+    [HyundaiCarDocs("Kia EV5 (with HDA II) 2026", "Highway Driving Assist II", car_parts=CarParts.common([CarHarness.hyundai_p]))],
+    CarSpecs(wheelbase=2.75, steerRatio=16, tireStiffnessFactor=0.65),
+    flags=HyundaiFlags.EV,
+  )
   KIA_CARNIVAL_4TH_GEN = HyundaiCanFDPlatformConfig(
     [
       HyundaiCarDocs("Kia Carnival 2022-24", car_parts=CarParts.common([CarHarness.hyundai_a])),
@@ -933,7 +965,20 @@ def match_fw_to_car_fuzzy(live_fw_versions, vin, offline_fw_versions) -> set[str
     if valid_expected_ecus.issubset(valid_found_ecus):
       candidates.add(candidate)
 
-  return candidates - fuzzy_platform_blacklist
+  candidates -= fuzzy_platform_blacklist
+  return candidates or match_platform_code_only(live_fw_versions)
+
+
+def match_platform_code_only(live_fw_versions) -> set[str]:
+  # KOVA EV5: cars without any firmware row (PLATFORM_CODE_ONLY), tried only when no car with rows matched: every version the
+  # camera and the radar answered has the car's own platform code. Part numbers and dates are not known, so not checked.
+  # KOVA EV5: FW 줄이 없는 차는 카메라·레이더 둘 다 그 차 코드일 때만. 다른 차가 맞으면 쓰지 않음.
+  matches: set[str] = set()
+  for candidate, expected_codes in PLATFORM_CODE_ONLY.items():
+    found = [[PLATFORM_CODE_FW_PATTERN.search(fw) for fw in live_fw_versions.get(addr, set())] for addr in PLATFORM_CODE_ONLY_ADDRS]
+    if all(codes and all(code is not None and code.group() in expected_codes for code in codes) for codes in found):
+      matches.add(str(candidate))
+  return matches
 
 
 HYUNDAI_VERSION_REQUEST_LONG = bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER]) + \
@@ -967,6 +1012,11 @@ PLATFORM_CODE_ECUS = [Ecu.fwdRadar, Ecu.fwdCamera, Ecu.eps]
 # So far we've only seen dates in fwdCamera
 # TODO: there are date codes in the ABS firmware versions in hex
 DATE_FW_ECUS = [Ecu.fwdCamera]
+
+# KOVA EV5: OV is the EV5's development code and OV1 the code carrot writes in its name ("KIA EV5 (OV1)"). The firmware text
+# itself has not been seen; add rows to fingerprints.py and drop the car here once a real car's versions are known.
+PLATFORM_CODE_ONLY = {CAR.KIA_EV5: {b"OV", b"OV1"}}
+PLATFORM_CODE_ONLY_ADDRS = ((0x7c4, None), (0x7d0, None))  # fwdCamera, fwdRadar
 
 # Note: an ECU on CAN FD cars may sometimes send 0x30080aaaaaaaaaaa (flow control continue) while we
 # are attempting to query ECUs. This currently does not seem to affect fingerprinting from the camera

@@ -649,6 +649,7 @@ typedef struct {
   bool hyundai_alt_limits_2;
   bool hyundai_legacy;
   bool hyundai_canfd_alt_buttons;
+  bool hyundai_canfd_alt2_buttons;  // KOVA EV5: buttons in 0x10B
   bool hyundai_canfd_lka_steer_msg_alt;
   bool hyundai_canfd_angle_steering;
   bool hyundai_canfd_spas_blinker;

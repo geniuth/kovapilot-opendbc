@@ -15,6 +15,7 @@ legend = ["LAT_ACCEL_FACTOR", "MAX_LAT_ACCEL_MEASURED", "FRICTION"]
 
 # Hyundai CAN-FD LFA_ALT angle controller (fallback values while passive)
 "HYUNDAI_IONIQ_9" = [1.75, 1.75, 0.15]
+"KIA_EV5" = [3.2, 2.093457, 0.005]  # KOVA EV5: carrot abbe9fa5 params.toml
 "KIA_EV9" = [1.75, 1.75, 0.15]  # KOVA kova_ev9impl_1205: carrot 66a728ae params.toml:53
 
 # New subarus angle based controllers
