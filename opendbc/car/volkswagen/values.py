@@ -120,6 +120,7 @@ class CarControllerParams:
 
       # KOVA VW MEB (carrot, infiniteCable2) hold release, see mebcan.MebLongStateMachine
       self.HOLD_RELEASE_MAX_STEPS = 100           # sustain ACC_Anfahren up to ~2 s (ACC_CONTROL_STEP frames)
+      self.HOLD_CONFIRM_STEPS = 5                 # HALTEN sent at the standstill before ACC_Anfahren, 100 ms (ACC_CONTROL_STEP frames)
       self.HOLD_RELEASE_DONE_SPEED = 0.3          # m/s, above this the car has actually launched
       self.HOLD_RELEASE_SPEED = 5 * CV.KPH_TO_MS  # m/s, leave a hold through LOESEN_UEBER_RAMPE below this speed
 
