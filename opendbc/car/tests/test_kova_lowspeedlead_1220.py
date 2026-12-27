@@ -86,13 +86,15 @@ class TestRule(unittest.TestCase):
 
   def test_default_and_choices(self):
     self.assertEqual(kacs.DEFAULT_KPH, 25.0)
-    self.assertEqual(kacs.CHOICES_KPH, (0, 5, 10, 15, 20, 25, 30, 35, 40))
+    # KOVA kova_minspeed_1227 (janpoo 12/27 14:47:03 '1. A 2. A'): the choices go to 60 (were up to 40). KOVA: 고를 값 60 까지
+    self.assertEqual(kacs.CHOICES_KPH, (0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60))
     for value in kacs.CHOICES_KPH:
       self.assertEqual(kacs.no_lead_min_kph(value), float(value))
       self.assertEqual(kacs.no_lead_min_kph(float(value)), float(value))
 
   def test_odd_values_run_25(self):
-    for value in (None, -5, 45, "abc", "25", 12, 2.5, True, False, math.nan, math.inf, -math.inf, [], {}):
+    # KOVA kova_minspeed_1227 (janpoo 12/27 14:47:03 '1. A 2. A'): 45 is a choice now - the out of range example is 65. KOVA: 45 는 이제 고를 값 → 범위 밖 예 65
+    for value in (None, -5, 65, "abc", "25", 12, 2.5, True, False, math.nan, math.inf, -math.inf, [], {}):
       with self.subTest(value=value):
         self.assertEqual(kacs.no_lead_min_kph(value), 25.0)
         self.assertFalse(kacs.no_lead_start_allowed(24.9, False, value))
