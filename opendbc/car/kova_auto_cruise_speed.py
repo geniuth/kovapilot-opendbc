@@ -12,11 +12,17 @@ start and the brake release while moving (before: at any speed); there the soft 
 than 0.6 s) and the standing brake release next to a close lead stay as they are. panda looks at the speed on none of them.
 KOVA kova_lowspeedlead_1220: 콤마가 자동 크루즈를 스스로 켜는 모든 순간의 한 규칙 — 설정 속도 이상이면 지금처럼, 밑이면 콤마가 앞차를 볼 때만
 (서 있어도). 0 이면 속도·앞차 상관없이. 값이 없거나 고를 값이 아니면 25(제품 기본, 덜 켜지는 쪽).
+KOVA kova_minspeed_1227 (janpoo 2026-12-27 14:43:18 글 1586620470906589246 '상시조향과 자동크루즈의 최저 활성 속도를 사용자 설정으로',
+14:47:03 글 1586621414859870249 '1. A 2. A'): the choices go to 0..60 km/h (5 km/h steps, the default 25 as before), and the host
+setting engagement.auto_cruise_min_speed_lead ('앞차 있어도 최저 속도 지킴', 0 off = as before): on, a lead seen by comma no longer
+lets a start below the setting (lead_counts). Every caller passes its lead through lead_counts, so the rule stays this one place.
+KOVA kova_minspeed_1227: 고를 값 0~60(5 단위, 기본 25 그대로) · '앞차 있어도 최저 속도 지킴' 켬이면 앞차를 봐도 설정 밑에서는 스스로 안 켬
+(끔 = 지금 그대로). 부르는 곳 모두 lead_counts 를 거쳐 규칙은 이 한 곳.
 """
 import math
 
 DEFAULT_KPH = 25.0
-CHOICES_KPH = (0, 5, 10, 15, 20, 25, 30, 35, 40)
+CHOICES_KPH = (0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60)  # KOVA kova_minspeed_1227: was up to 40
 
 
 def no_lead_min_kph(value) -> float:
@@ -31,3 +37,16 @@ def no_lead_start_allowed(speed_kph: float, lead_visible: bool, min_kph=DEFAULT_
   KOVA: 설정 0 이거나 콤마가 앞차를 보거나 설정 속도 이상이면 True."""
   limit = no_lead_min_kph(min_kph)
   return limit <= 0 or bool(lead_visible) or speed_kph >= limit
+
+
+def min_speed_lead_on(value) -> bool:
+  """KOVA kova_minspeed_1227: the host setting engagement.auto_cruise_min_speed_lead as the rule takes it - on only for exactly 1
+  (an int, not a bool); anything else (missing, out of range, text) is the default off = as before. KOVA: 정확히 1 일 때만 켬."""
+  return type(value) is int and value == 1
+
+
+def lead_counts(lead_visible: bool, keep_min_speed_with_lead: bool = False) -> bool:
+  """KOVA kova_minspeed_1227: the lead the rule may count - none while '앞차 있어도 최저 속도 지킴' is on (True, the host passes
+  min_speed_lead_on of the setting: then only the speed decides below the setting), else comma's lead as before.
+  KOVA: 지킴 켬(True)이면 앞차 0(속도만), 그 밖은 지금처럼."""
+  return bool(lead_visible) and keep_min_speed_with_lead is not True

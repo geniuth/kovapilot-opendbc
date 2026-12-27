@@ -58,6 +58,7 @@ KOVA kova_teslabrakeresume_1220: 달리다 브레이크를 떼면 악셀 뗌과 
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.kova_flags import kova_flags
 from opendbc.car.kova_auto_cruise_speed import DEFAULT_KPH, no_lead_start_allowed  # KOVA kova_lowspeedlead_1220
+from opendbc.car.kova_auto_cruise_speed import lead_counts  # KOVA kova_minspeed_1227
 from opendbc.car.tesla.values import CANBUS, CAR, TeslaKovaFlags, TeslaSafetyFlags  # KOVA kova_modelyl_1218_ilufix: + CAR
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
@@ -134,9 +135,10 @@ class TeslaAutoCruise:
     self.page1_frame = last
 
   def update(self, frame: int, CS, allowed: bool, entry_blocked: bool, lead_visible: bool = False,
-             no_lead_min_kph: float = DEFAULT_KPH) -> bytes | None:
+             no_lead_min_kph: float = DEFAULT_KPH, min_speed_lead: bool = False) -> bytes | None:
     """Returns PRESS_FRAME to send on the vehicle bus in this frame, or None. KOVA kova_lowspeedlead_1220: lead_visible = comma's
-    lead (CarControl hudControl.leadVisible), no_lead_min_kph = the setting '앞차 없이 켜는 속도' (km/h)."""
+    lead (CarControl hudControl.leadVisible), no_lead_min_kph = the setting '앞차 없이 켜는 속도' (km/h). KOVA kova_minspeed_1227:
+    min_speed_lead = the setting '앞차 있어도 최저 속도 지킴' (False off = as before)."""
     out = CS.out
     tacc = bool(CS.gen2_tacc_engaged)
     if tacc and not self.tacc_prev:
@@ -181,7 +183,8 @@ class TeslaAutoCruise:
       return None
     # KOVA kova_lowspeedlead_1220 (janpoo 12/20 17:26:50 '승인'): was 'vEgo <= MIN_SPEED: none'; below the setting only with a comma lead
     # (also standing still), setting 0 any speed. KOVA: 설정 밑은 콤마 앞차 볼 때만(시속 0 포함), 0 이면 속도 무관
-    if not no_lead_start_allowed(out.vEgo * 3.6, lead_visible, no_lead_min_kph):
+    # KOVA kova_minspeed_1227: the lead through lead_counts ('앞차 있어도 최저 속도 지킴' on = no lead). KOVA: 지킴 켬이면 앞차 0
+    if not no_lead_start_allowed(out.vEgo * 3.6, lead_counts(lead_visible, min_speed_lead), no_lead_min_kph):
       return None
     if abs(out.steeringAngleDeg) >= MAX_STEERING_ANGLE_DEG or out.leftBlinker or out.rightBlinker:
       return None

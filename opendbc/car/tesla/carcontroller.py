@@ -189,6 +189,8 @@ class CarController(CarControllerBase):
     # KOVA kova_lowspeedlead_1220 (janpoo 12/20 17:26:50 '승인'): the setting '앞차 없이 켜는 속도' (km/h), card sets it like
     # stock_auto_cruise_allowed. KOVA: 앞차 없이 켜는 속도(card 가 넣음, 기본 25)
     self.auto_cruise_no_lead_min_kph = AUTO_CRUISE_NO_LEAD_KPH
+    # KOVA kova_minspeed_1227: the setting '앞차 있어도 최저 속도 지킴' (False off = as before), card sets it with the one above
+    self.auto_cruise_min_speed_lead = False
     # KOVA kova_teslaacfix_1212 (janpoo 12/12 16:00:41 'A' 1581204129076875398 = 1581202545001365606 A, 1581206561693372478): card sets
     # alternativeExperience after the controller exists (card.py get_car, then the flags), so without the flag here it is read once at
     # the first use (auto_cruise_controller, also from the interface update before observe), like lane_departure_haptic_enabled below
@@ -376,7 +378,8 @@ class CarController(CarControllerBase):
     if self.auto_cruise is not None:
       # KOVA kova_lowspeedlead_1220: + comma's lead and the setting '앞차 없이 켜는 속도' / 콤마 앞차와 설정을 넘김
       press = self.auto_cruise.update(self.frame, CS, self.stock_auto_cruise_allowed, self.auto_cruise_entry_blocked or tick_recent,
-                                      bool(CC.hudControl.leadVisible), self.auto_cruise_no_lead_min_kph)
+                                      bool(CC.hudControl.leadVisible), self.auto_cruise_no_lead_min_kph,
+                                      self.auto_cruise_min_speed_lead)  # KOVA kova_minspeed_1227
       if press is not None:
         can_sends.append(CanData(SWC_ADDR, press, CANBUS.vehicle))
     # KOVA kova_teslatick_1219: one wheel tick up toward the accelerator sync target (stock_set_speed_tick.py), never with a press
