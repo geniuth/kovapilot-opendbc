@@ -539,6 +539,8 @@ typedef struct {
   // the newest one was valid (16 bytes, checksum), hyundai_can_host_main_ts = its time, hyundai_can_cluster_idle = its ActToiSta was 0
   // (the camera asks no steering). No new field: the two safety copies keep their size (2048 B MPU region).
   // KOVA kova_ioniq5mdpslka_1226: 각도 아닌 CAN-FD 가 카메라 0x12A 최신 장(맞는 장인지·시각·요청 0 인지)을 이 CAN 칸 셋에 같이 씀(새 칸 0 — 크기 그대로).
+  // KOVA kova_ioniq5fcw2_1228: hyundai_canfd_mdps_fwd_replace now reads hyundai_can_cluster_idle both ways (0 = the camera asks steering:
+  // the copy 1). No new field. KOVA kova_ioniq5fcw2_1228: 요청 있음(idle 0)이면 사본 1 쪽에도 씀(새 칸 0 — 크기 그대로).
   bool hyundai_scc_main_on;            // camera SCC_CONTROL MainMode_ACC, read with stock longitudinal
   bool hyundai_cam_cruise_engaged;     // kova_txfix_1202: camera SCC_CONTROL MainMode_ACC 1 and ACCMode 1, openpilot longitudinal
   bool hyundai_driver_main_off;        // the openpilot MAIN is off by the driver MAIN toggle (MAIN start, angle steering)

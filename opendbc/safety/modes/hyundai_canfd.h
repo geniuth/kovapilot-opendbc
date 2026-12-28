@@ -1460,28 +1460,47 @@ static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *
 // kova_ioniq5lca3_1226). For every car without angle steering (that mode sends its own mirror and does not forward this frame):
 // only when the car frame has the value 1 and a valid checksum and the newest camera LFA 0x12A is valid, less than
 // HYUNDAI_CANFD_MDPS_CAM_LFA_MAX_AGE_US old and asks no steering, the copy towards the camera gets 0 in those two bits and a new
-// checksum; the counter and every other byte stay the car's. Any other value (0, 2, 3), a camera request, no, an old or an invalid
-// camera frame, another id, bus or length, a relay malfunction (safety.h fwd_replace_copy): the car's bytes. Never 0 to 1.
+// checksum; the counter and every other byte stay the car's. Value 1 with a camera request, any other value (2, 3), no, an old or
+// an invalid camera frame, another id, bus or length, a relay malfunction (safety.h fwd_replace_copy): the car's bytes. 0 to 1: below.
 // KOVA kova_ioniq5mdpslka_1226: 콤마가 조향하면 MDPS 가 'LKA 조향 중'(1)을 알리고 판다가 그대로 카메라(ADRV)로 넘겨, 조향을 안 시킨
 // 카메라가 0.6초 뒤 '차로 변경 보조 점검'을 냄(아이오닉5 6번 주행 11번 중 10번). 각도 아닌 모든 차에서, 차 장이 1·검사값 맞음 ∧ 카메라
 // 0x12A 최신 장이 맞고 0.1초 안 ∧ 요청 0 일 때만 카메라로 가는 사본의 그 2비트를 0·검사값 다시(카운터·다른 바이트 그대로). 그 밖엔 차 것 그대로.
+// KOVA kova_ioniq5fcw2_1228 (janpoo 12/28 23:02:10 글 1587108405619859490 'A', 23:10:26 글 1587110483633377425 'A'): the other way too,
+// so the copy says what the camera asks. IONIQ 5 rlogs 12/28 (0000000a, 0000000b): the LFA button also turns the camera's own LFA on,
+// it asks steering that panda blocks, the copy says 0 and 0.55-0.58 s later the camera shows its check (0x1EA HDA_MODE2 5, 3 of 3;
+// 165 s of request 1 with copy 1: none). Car value 0 with a valid checksum and MDPS_LkaFailSta (bits 54-55) 0 while the newest camera
+// LFA 0x12A is valid, less than HYUNDAI_CANFD_MDPS_CAM_LFA_MAX_AGE_US old and asks steering (ActToiSta 1, 2 or 3): 1 in those two bits
+// and a new checksum; the counter and every other byte (the fault bits too) stay the car's. An MDPS fault: the car's bytes.
+// KOVA kova_ioniq5fcw2_1228: 반대쪽도(사본 = 카메라 요청) — LFA 버튼으로 카메라가 자기 LFA 를 켜 조향을 요청하는데 사본이 0 이면 0.55~0.58초
+// 뒤 점검(12/28 아이오닉5 3번 다). 차 장이 0·검사값 맞음·MDPS 고장(MDPS_LkaFailSta) 0 ∧ 카메라 최신 장 맞음·0.1초 안·요청 있음 → 1·검사값 다시.
 #define HYUNDAI_CANFD_MDPS_CAM_LFA_MAX_AGE_US 100000U
 static bool hyundai_canfd_mdps_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced = false;
   const bool cam_fresh = safety.hyundai_can_host_main_seen &&
                          (safety_get_ts_elapsed(safety_ts, safety.hyundai_can_host_main_ts) < HYUNDAI_CANFD_MDPS_CAM_LFA_MAX_AGE_US);
   if (!safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0xEAU, 0U, 24U) && cam_fresh &&
-      safety.hyundai_can_cluster_idle && ((msg->data[6] & 0x3U) == 1U) &&
       (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg))) {
-    CANPacket_t out = *to_send;
-    out.data[6] = (uint8_t)(msg->data[6] & 0xFCU);
-    const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
-    out.data[0] = (uint8_t)(chksum & 0xFFU);
-    out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
-    for (uint8_t i = 0U; i < 24U; i++) {
-      to_send->data[i] = out.data[i];
+    const uint8_t lka = (uint8_t)(msg->data[6] & 0x3U);
+    uint8_t lka_cam = lka;
+    if ((lka == 1U) && safety.hyundai_can_cluster_idle) {
+      lka_cam = 0U;
+    } else if ((lka == 0U) && !safety.hyundai_can_cluster_idle && (((msg->data[6] >> 6U) & 0x3U) == 0U)) {
+      // KOVA kova_ioniq5fcw2_1228: 0 to 1, the camera asks steering and MDPS_LkaFailSta is 0. KOVA: 카메라 요청·MDPS 고장 0 → 1
+      lka_cam = 1U;
+    } else {
+      // the car's value
     }
-    replaced = true;
+    if (lka_cam != lka) {
+      CANPacket_t out = *to_send;
+      out.data[6] = (uint8_t)((msg->data[6] & 0xFCU) | lka_cam);
+      const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
+      out.data[0] = (uint8_t)(chksum & 0xFFU);
+      out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
+      for (uint8_t i = 0U; i < 24U; i++) {
+        to_send->data[i] = out.data[i];
+      }
+      replaced = true;
+    }
   }
   return replaced;
 }
