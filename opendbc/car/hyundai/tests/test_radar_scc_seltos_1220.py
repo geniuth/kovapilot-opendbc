@@ -109,7 +109,10 @@ class TestSeltosCarParams(unittest.TestCase):
   def test_premise_and_the_1207_functions(self):
     flags = int(CAR.KIA_SELTOS.config.flags)
     self.assertFalse(flags & (HyundaiFlags.CAMERA_SCC | HyundaiFlags.UNSUPPORTED_LONGITUDINAL | HyundaiFlags.LEGACY | HyundaiFlags.CANFD))
-    self.assertEqual(BOUND_CARS, {SELTOS})
+    # KOVA kova_palimoved_1228 (janpoo 12/28 15:15:10 '차량을 한정짓지마', 17:16:40 'A'): the Seltos is one of the bound cars of the
+    # structure rule now (test_hyundai_scc_moved_any_1228 holds the list). was: BOUND_CARS == {SELTOS}
+    # KOVA: 셀토스 = 구조 규칙 차 중 하나
+    self.assertIn(SELTOS, BOUND_CARS)
     for fp_name in FINGERPRINTS:
       base = seltos(fp_name, False)
       with self.subTest(fp=fp_name):

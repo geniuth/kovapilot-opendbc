@@ -14,6 +14,7 @@ from opendbc.car.hyundai import can_main_steer as cms
 from opendbc.car.hyundai import stock_auto_cruise as sac
 from opendbc.car.hyundai import stock_hda_sync as hs
 from opendbc.car.hyundai.interface import CarInterface
+from opendbc.car.hyundai.radar_scc_moved import RadarSccKept  # KOVA kova_palimoved_1228
 from opendbc.car.hyundai.tests.test_canfd_angle_capability import angle_fingerprint
 from opendbc.car.hyundai.values import CAR, DBC, Buttons, HyundaiFlags
 from opendbc.safety import ALTERNATIVE_EXPERIENCE as AE
@@ -49,7 +50,11 @@ def oplong_can(alt=0):
   """A CAN car with openpilot longitudinal (the Sorento is UNSUPPORTED_LONGITUDINAL: stock longitudinal also with alpha_long)."""
   platform = next(p for p in CAR if not p.config.flags & (HyundaiFlags.CANFD | HyundaiFlags.LEGACY |
                                                            HyundaiFlags.UNSUPPORTED_LONGITUDINAL | HyundaiFlags.CAMERA_SCC))
-  CP = CarInterface.get_params(str(platform), copy.deepcopy(can_fingerprint()), [], True, False, False)
+  # KOVA kova_palimoved_1228 (janpoo 12/28 17:16:40 'A'): this car's check kept 'stock' (a bound car rests openpilot longitudinal until
+  # its own check, test_hyundai_scc_moved_any_1228); what this measures as before. was: no kova_radar_scc_moved
+  # KOVA: 시험 차 = '이 차 확인 = 순정'(확인 전 쉼 규칙 때문), 재는 것 그대로
+  CP = CarInterface.get_params(str(platform), copy.deepcopy(can_fingerprint()), [], True, False, False,
+                               kova_radar_scc_moved=RadarSccKept(str(platform), None, False))
   assert CP.openpilotLongitudinalControl and not CP.pcmCruise, platform
   CP.alternativeExperience = alt
   return CP

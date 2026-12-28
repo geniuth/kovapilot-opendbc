@@ -57,6 +57,18 @@ normalized JSON and its entry count; kovapilot writes it in the record (fw, fwCo
 kept_for_start. No ECU answers = unknown: no match, the start rests. The VIN is not read, compared or kept here.
 KOVA kova_seltosfw_1224: 같은 차 = VIN 대신 ECU 답 묶음(carFw → 표: 항목마다 ecu·주소·subAddress·버스·요청·OBD 다중화·답, logging
 답 포함, 순서 무관 → 정규화 JSON sha256 + 항목 수). kovapilot 이 기록에 쓰고 get_car 가 이 시동 표를 넘김. 빈 carFw = 모름(쉼). VIN 안 씀.
+
+KOVA kova_palimoved_1228 (janpoo 2026-12-28 14:31:34 '1. A 2. B 3.A 배선 개조됨', 15:15:10 'A 근데 차량을 한정짓지마, 이후 더 많은 차량이
+같은 구조일 수 잇어'): a Palisade whose radar was rewired to the camera side (its 12/28 logs: SCC11, SCC12, FCA11, SCC14 on bus 2 at 50 Hz,
+none on bus 0) takes the Seltos path, and so does every car of that structure, not a list of names: the bound cars (BOUND_CARS, and the
+same RX_HINT_CARS) are every Hyundai/Kia/Genesis CAN platform whose config flags have none of NOT_BOUND_FLAGS (CAN-FD, LEGACY, camera
+SCC already, comma keeps from longitudinal), the cars comma disables the radar of and takes longitudinal on (bound_platform). The rest of
+the Seltos path is as it is: FCA11 in the start's fingerprint, the record bound to the car and the start's ECU answer table, openpilot
+longitudinal resting until this vehicle's check decided, the clean window of the receive hint. So a stock wired one of them rests
+openpilot longitudinal at the first start after the update (and at a start whose ECU answer table changed) until its check kept
+'stock'. The 12/07 path (UNSUPPORTED_LONGITUDINAL cars), CAN-FD and LEGACY cars are as before.
+KOVA kova_palimoved_1228: 셀토스 길을 차 이름 대신 구조로 — 플랫폼 flags 에 CANFD·LEGACY·CAMERA_SCC·UNSUPPORTED_LONGITUDINAL 이 없는
+현대·기아·제네시스 CAN 차 전부(나머지 조건은 셀토스 그대로). 순정 배선 차는 업데이트 뒤 첫 시동(·ECU 답 표가 바뀐 시동) 롱컨 쉼. 12/07 길 그대로.
 """
 import hashlib
 import json
@@ -74,12 +86,25 @@ RADAR_SIGNAL_LOST_NS = 500_000_000
 RADAR_WATCH_SIGNALS = (("SCC11", "MainMode_ACC"), ("FCA11", "FCA_CmdAct"))
 # KOVA kova_seltos_engage_1220: the cars checked and moved like the 12/07 cars although comma takes longitudinal on them (no
 # UNSUPPORTED_LONGITUDINAL), whose kept result is bound to the vehicle and which rest openpilot longitudinal until it decided.
-# KOVA: 12/07 차처럼 확인·옮김 길을 쓰되 확인값을 차량에 묶고 확인 전엔 콤마 종방향을 쉬는 차(셀토스만).
-BOUND_CARS = frozenset({str(CAR.KIA_SELTOS)})
+# KOVA kova_palimoved_1228 (janpoo 12/28 15:15:10 'A 근데 차량을 한정짓지마'): not the Seltos by name but every platform of its
+# structure (bound_platform): a Hyundai/Kia/Genesis CAN platform whose config flags have none of NOT_BOUND_FLAGS.
+# KOVA: 12/07 차처럼 확인·옮김 길을 쓰되 확인값을 차량에 묶고 확인 전엔 콤마 종방향을 쉬는 차 — 차 이름 대신 구조(플랫폼 flags 에
+# CANFD·LEGACY·CAMERA_SCC·UNSUPPORTED_LONGITUDINAL 이 없는 CAN 차 전부: 콤마가 레이더를 끄고 롱컨 하는 차).
+NOT_BOUND_FLAGS = HyundaiFlags.CANFD | HyundaiFlags.LEGACY | HyundaiFlags.CAMERA_SCC | HyundaiFlags.UNSUPPORTED_LONGITUDINAL
+
+
+def bound_platform(platform) -> bool:
+  """KOVA kova_palimoved_1228: a platform of the bound cars' structure, by its config flags alone (no name).
+  KOVA: 플랫폼 flags 로만 셈(차 이름 0)."""
+  return not int(platform.config.flags) & NOT_BOUND_FLAGS
+
+
+BOUND_CARS = frozenset(str(p) for p in CAR if bound_platform(p))
 # KOVA kova_seltos_buscache_1220: the cars whose kept moved result may go on as the receive path only when it is not this start's
 # vehicle's (kova_seltosfw_1224: its ECU answer table differs or is unknown; 12/20: while a VIN was unknown).
-# KOVA: 이 시동 차량 것이 아닌(묶음 다름·모름) 확인값을 수신 경로로만 쓰는 차(셀토스만).
-RX_HINT_CARS = frozenset({str(CAR.KIA_SELTOS)})
+# KOVA kova_palimoved_1228: the same structure, the bound cars.
+# KOVA: 이 시동 차량 것이 아닌(묶음 다름·모름) 확인값을 수신 경로로만 쓰는 차(묶는 차와 같은 구조 규칙).
+RX_HINT_CARS = BOUND_CARS
 
 
 def _bound(car) -> bool:
@@ -164,7 +189,7 @@ def kept_for_start(kova_radar_scc_moved, candidate, fw):
 def radar_scc_move_candidate(flags, car=None) -> bool:
   """Decision 1 A: a CAN (not CAN-FD) car comma keeps from longitudinal (UNSUPPORTED_LONGITUDINAL), not LEGACY (its panda
   mode has no camera SCC), with the radar AEB in FCA11 (USE_FCA: without it openpilot's SCC12 replaces the stock AEB,
-  RESULT2 3-1), and not camera SCC already. KOVA kova_seltos_engage_1220: with car a bound car (KIA_SELTOS), the same
+  RESULT2 3-1), and not camera SCC already. KOVA kova_seltos_engage_1220: with car a bound car (BOUND_CARS), the same
   without UNSUPPORTED_LONGITUDINAL; without car as on 12/07."""
   flags = int(flags)
   if _bound(car):
