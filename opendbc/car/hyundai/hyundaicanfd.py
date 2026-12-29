@@ -854,12 +854,22 @@ def create_spas_messages(packer, CAN, left_blink, right_blink):
   return ret
 
 
-def create_fca_warning_light(packer, CAN, frame):
+# KOVA kova_fcaicon_1229 (janpoo 12/29 10:08:44 글 1587276150751756449 '3. 콤마가 종방향제어를 한다면 경고 아이콘을 끄면되겠어',
+# 10:14:20 글 1587277559333396552 '승인 A'): AEB_SETTING of ADRV_0x160 is DBC VAL 1 "off" (the AEB disabled icon, the orange FCA
+# lamp on the cluster), 2 "warning only", 3 "active assist". The stock camera sends 3 (measured on the IONIQ 5 drives 12/28 a, b and
+# 12/29); carcontroller passes it on the camera SCC cars of the non-HDA2, non-angle CAN-FD path only. The default 0x1 is the stock
+# value, kept by HDA2 and radar SCC cars.
+# KOVA kova_fcaicon_1229: 카메라 평소 값 3('active assist')을 비 HDA2·비 각도 CAN-FD 길의 카메라 SCC 차만 넘김 —
+# 기본값 1(꺼짐 표시)은 순정 그대로(HDA2·레이더 SCC).
+AEB_SETTING_ACTIVE_ASSIST = 3  # KOVA kova_fcaicon_1229
+
+
+def create_fca_warning_light(packer, CAN, frame, aeb_setting=0x1):  # KOVA kova_fcaicon_1229: aeb_setting, default = stock 0x1
   ret = []
 
   if frame % 2 == 0:
     values = {
-      'AEB_SETTING': 0x1,  # show AEB disabled icon
+      'AEB_SETTING': aeb_setting,  # show AEB disabled icon  # KOVA kova_fcaicon_1229: was 0x1 (still the default)
       'SET_ME_2': 0x2,
       'SET_ME_FF': 0xff,
       'SET_ME_FC': 0xfc,
