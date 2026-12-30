@@ -14,6 +14,7 @@ from opendbc.car.hyundai import can_main_steer as cms
 from opendbc.car.hyundai import stock_auto_cruise as sac
 from opendbc.car.hyundai import stock_hda_sync as hs
 from opendbc.car.hyundai.interface import CarInterface
+from opendbc.car.hyundai.radar_scc_moved import RadarSccKept  # KOVA kova_palimoved_1228
 from opendbc.car.hyundai.tests.test_canfd_angle_capability import angle_fingerprint
 from opendbc.car.hyundai.values import CAR, DBC, Buttons, HyundaiFlags
 from opendbc.safety import ALTERNATIVE_EXPERIENCE as AE
@@ -49,7 +50,11 @@ def oplong_can(alt=0):
   """A CAN car with openpilot longitudinal (the Sorento is UNSUPPORTED_LONGITUDINAL: stock longitudinal also with alpha_long)."""
   platform = next(p for p in CAR if not p.config.flags & (HyundaiFlags.CANFD | HyundaiFlags.LEGACY |
                                                            HyundaiFlags.UNSUPPORTED_LONGITUDINAL | HyundaiFlags.CAMERA_SCC))
-  CP = CarInterface.get_params(str(platform), copy.deepcopy(can_fingerprint()), [], True, False, False)
+  # KOVA kova_palimoved_1228 (janpoo 12/28 17:16:40 'A'): this car's check kept 'stock' (a bound car rests openpilot longitudinal until
+  # its own check, test_hyundai_scc_moved_any_1228); what this measures as before. was: no kova_radar_scc_moved
+  # KOVA: 시험 차 = '이 차 확인 = 순정'(확인 전 쉼 규칙 때문), 재는 것 그대로
+  CP = CarInterface.get_params(str(platform), copy.deepcopy(can_fingerprint()), [], True, False, False,
+                               kova_radar_scc_moved=RadarSccKept(str(platform), None, False))
   assert CP.openpilotLongitudinalControl and not CP.pcmCruise, platform
   CP.alternativeExperience = alt
   return CP
@@ -226,8 +231,8 @@ class TestStandbyMain(unittest.TestCase):
       car.gear = GearShifter.drive
       car.step(10)
       car.gear = GearShifter.park
-    self.assertEqual(car.starts(), [hs.MAIN] * cms.MAIN_UNFOLLOWED_LIMIT)
-    self.assertEqual(car.sac.main_unfollowed, cms.MAIN_UNFOLLOWED_LIMIT)
+    self.assertEqual(car.starts(), [hs.MAIN])  # KOVA kova_seltosready_1224 4 A: none at 0 km/h after an unfollowed (was [MAIN] * LIMIT)
+    self.assertEqual(car.sac.main_unfollowed, 1)  # KOVA kova_seltosready_1224 4 A (was cms.MAIN_UNFOLLOWED_LIMIT)
 
   def test_setting_turned_off_stops_the_automatic_cruise_standby(self):
     car = CanCar(MAIN_STEER | AE.STOCK_AUTO_CRUISE)
@@ -260,9 +265,9 @@ class TestDriveSet(unittest.TestCase):
     self.assertEqual(car.starts(), [])  # the first 20 s in Drive
     car.step(100)
     self._press_gas(car)
-    self.assertEqual(car.starts(), [hs.SET])
+    self.assertEqual(car.starts(), [])  # KOVA kova_seltosready_1224 2 B: no SET on CAN (was [hs.SET])
     car.step(50)
-    self.assertTrue(car.cruise_on)
+    self.assertFalse(car.cruise_on)  # KOVA kova_seltosready_1224 2 B (was assertTrue)
 
   def test_set_at_the_release(self):
     car = self._drive_car(wait=False)
@@ -271,13 +276,13 @@ class TestDriveSet(unittest.TestCase):
     self.assertEqual(car.starts(), [])
     car.gas = False
     car.step(5)
-    self.assertEqual(car.starts(), [hs.SET])
+    self.assertEqual(car.starts(), [])  # KOVA kova_seltosready_1224 2 B: no SET on CAN (was [hs.SET])
 
   def test_main_first_when_off(self):
     car = self._drive_car(main_on=False)
     self._press_gas(car, 200)
-    self.assertEqual(car.starts(), [hs.MAIN, hs.SET])
-    self.assertTrue(car.main_on and car.cruise_on)
+    self.assertEqual(car.starts(), [hs.MAIN])  # KOVA kova_seltosready_1224 2 B: the MAIN as before, no SET (was [hs.MAIN, hs.SET])
+    self.assertTrue(car.main_on and not car.cruise_on)  # KOVA kova_seltosready_1224 2 B (was main_on and cruise_on)
 
   def test_conditions(self):
     for name, change in (("slow", lambda c: setattr(c, "v_ego", 2.0)), ("angle", lambda c: setattr(c, "angle", 75.0)),
@@ -290,7 +295,7 @@ class TestDriveSet(unittest.TestCase):
     car.v_ego = 2.0
     car.lead = True  # a lead below 10 km/h
     self._press_gas(car)
-    self.assertEqual(car.starts(), [hs.SET])
+    self.assertEqual(car.starts(), [])  # KOVA kova_seltosready_1224 2 B: no SET on CAN (was [hs.SET])
 
   def test_driver_cancel_locks_until_set(self):
     car = self._drive_car()
@@ -306,7 +311,7 @@ class TestDriveSet(unittest.TestCase):
     car.button = 0
     car.step(150)
     self._press_gas(car)
-    self.assertEqual(car.starts(), [hs.SET])
+    self.assertEqual(car.starts(), [])  # KOVA kova_seltosready_1224 2 B: no SET on CAN (was [hs.SET])
 
   def test_no_drive_press_without_the_automatic_cruise(self):
     car = self._drive_car(alt=MAIN_STEER | AE.ALWAYS_ON_LATERAL, main_on=False)

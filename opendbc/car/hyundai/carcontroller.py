@@ -3,9 +3,10 @@ import numpy as np
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, make_tester_present_msg, structs
+from opendbc.car import rate_limit  # KOVA kova_curvefix_1223: the step of apply_hyundai_angle_step_limits_vm
 from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.lateral import (AngleSteeringLimitsVM, apply_driver_steer_torque_limits, apply_std_steer_angle_limits,
-                                 apply_steer_angle_limits_vm, common_fault_avoidance, MAX_LATERAL_ACCEL, MAX_LATERAL_JERK)
+                                 get_max_angle_delta_vm, common_fault_avoidance, MAX_LATERAL_ACCEL, MAX_LATERAL_JERK)
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
@@ -22,8 +23,8 @@ from opendbc.car.hyundai.stock_hda_sync import (IDLE, StockHdaSync, camera_4b9, 
                                                 next_button_counter, stock_hda_sync_enabled)
 from opendbc.car.hyundai.stock_hda_sync import ADRV_1EA_ADDR, ADRV_1EA_LEN  # KOVA kova_stockinfo_1209: the camera 0x1EA for the restart
 from opendbc.car.hyundai.stock_hda_road import (LFA_HANDS_OFF_MAX_AGE_NS, LfaHandsOffHold, create_lfa_hands_off_cleared,
-                                                create_nav_road_highway, lfa_hands_off, new_frame, stock_hands_off_clear_enabled,
-                                                stock_hda_road_enabled)
+                                                create_nav_road_highway, lfa_hands_off, new_frame,
+                                                step_judged)  # KOVA kova_cardlight_1225: was the two *_enabled
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): CarParams.kovaFlags
 from opendbc.car.hyundai.values import HyundaiKovaFlags
@@ -382,6 +383,27 @@ def get_hyundai_angle_safety_limits(v_ego_raw):
   return max_angle, max_angle_delta
 
 
+# KOVA kova_curvefix_1223 (janpoo 12/23 09:23:52 message 1585090531250278553 '2. A'): the vehicle model step of the CAN-FD angle
+# command without its lateral accel clip (apply_steer_angle_limits_vm of opendbc/car/lateral.py less that clip). The clip took the
+# factory steer ratio (VehicleModel(CP), 16.02 on the IONIQ 9) and no roll or angle offset, while controls clips the curvature to
+# 3.0 + roll * g with the learned vehicle (vehicleParameters: 17.7, an angle offset): 0851--18 07:26 it let 3.22 m/s^2 through where
+# controls asked 3.29, and cut the command (57.2 km/h: asked -47.4, sent -46.2 deg) all the 4 s the steering was at its limit. The
+# lateral accel policy stays controls' 3.0 + roll * g; every active command still stays inside the panda limit minus
+# ANGLE_SAFETY_MARGIN (get_hyundai_angle_safety_limits, the same sum as panda's) in apply_hyundai_angle_limits below. The lateral
+# jerk step (get_max_angle_delta_vm with HyundaiCanFDAngleParams), MAX_ANGLE_RATE 1.2 deg a frame, STEER_ANGLE_MAX and the measured
+# angle while inactive are those of apply_steer_angle_limits_vm. HyundaiCanFDAngleParams, the panda limits and panda are unchanged.
+# KOVA: 장푸님 '2. A' — 공장 조향비(16.02)·기울기 0 으로 셈해 3.22 에서 먼저 자르던 옆 가속 자름만 뺄(07:26 controls 3.29, 배운 조향비 17.7·오프셋).
+# 옆 가속 정책은 controls 3.0+기울기 그대로, 판다 끝 -0.5° 는 아래 5단계가 지킴. 저크 걸음·1.2°/장·175°·안 켜짐 때 실제 각·판다는 그대로.
+def apply_hyundai_angle_step_limits_vm(apply_angle, apply_angle_last, v_ego_raw, steering_angle, lat_active, VM):
+  v_ego_raw = max(v_ego_raw, 1)
+  limits = HyundaiCanFDAngleParams.ANGLE_LIMITS
+  max_angle_delta = min(get_max_angle_delta_vm(v_ego_raw, VM, HyundaiCanFDAngleParams), limits.MAX_ANGLE_RATE)
+  new_apply_angle = rate_limit(apply_angle, apply_angle_last, -max_angle_delta, max_angle_delta)
+  if not lat_active:
+    new_apply_angle = steering_angle
+  return float(np.clip(new_apply_angle, -limits.STEER_ANGLE_MAX, limits.STEER_ANGLE_MAX))
+
+
 def apply_hyundai_angle_limits(requested_angle, apply_angle_last, v_ego, measured_angle, lat_active, authority_allowed, VM=None,
                                measured_error=ANGLE_MAX_MEASURED_ERROR):
   # At the command limit the command is held there, not released. Past 175 + 8 degrees measured the
@@ -390,8 +412,8 @@ def apply_hyundai_angle_limits(requested_angle, apply_angle_last, v_ego, measure
   if angle_active:
     requested_angle = clip_one(requested_angle, -ANGLE_ACTIVE_COMMAND_MAX, ANGLE_ACTIVE_COMMAND_MAX)
   if VM is not None:
-    requested_angle = apply_steer_angle_limits_vm(requested_angle, apply_angle_last, v_ego, measured_angle,
-                                                  angle_active, HyundaiCanFDAngleParams, VM)
+    # KOVA kova_curvefix_1223 (janpoo '2. A'): the step only, the lateral accel by the panda limit below. KOVA: 걸음만, 옆 가속은 아래 판다 한도
+    requested_angle = apply_hyundai_angle_step_limits_vm(requested_angle, apply_angle_last, v_ego, measured_angle, angle_active, VM)
   apply_angle = apply_std_steer_angle_limits(requested_angle, apply_angle_last, v_ego, measured_angle,
                                              angle_active, CarControllerParams.ANGLE_LIMITS)
   if angle_active:
@@ -495,6 +517,7 @@ class CarController(CarControllerBase):
     self.lane_curvature_source = hyundaicanfd.LaneCurvatureSource(DT_CTRL)
     self.lfa_stock_nanos_last = 0
     self.lfa_hands_off_hold = LfaHandsOffHold()  # kova_beepfix_1204: the CCNC_0x161 copy chime check 0.3 s after the stock LFA
+    self.kova_hda_step = None  # KOVA kova_cardlight_1225: the CarState step whose stock HDA answers the last frame used
     self.nav_road_nanos_last = 0
     # KOVA: always-on lateral is read again at the first frame (update): the host sets alternativeExperience on this
     # CarParams after the controller exists, so the value here is the one before card set the flags.
@@ -517,6 +540,8 @@ class CarController(CarControllerBase):
     # KOVA kova_lowspeedlead_1220 (janpoo 12/20 17:26:50 '승인'): the setting '앞차 없이 켜는 속도' (km/h), card sets it like
     # stock_auto_cruise_allowed, for the CAN FD and the CAN automatic cruise. KOVA: 앞차 없이 켜는 속도(card 가 넣음, 기본 25)
     self.auto_cruise_no_lead_min_kph = AUTO_CRUISE_NO_LEAD_KPH
+    # KOVA kova_minspeed_1227: the setting '앞차 있어도 최저 속도 지킴' (False off = as before), card sets it with the one above
+    self.auto_cruise_min_speed_lead = False
     # KOVA kova_canmain_1209 (janpoo 12/09 20:40 'can 은 main 을 켜는 것 자체가 조향', 21:01 승인 ①B·②A): Hyundai/Kia CAN
     # with stock longitudinal and HYUNDAI_CAN_MAIN_STEER: the cruise MAIN is the steering switch (always-on lateral for the
     # cluster, always_on_lateral_now), and with a setting flag the MAIN (and SET) press copies of can_main_steer.py; read at
@@ -850,6 +875,7 @@ class CarController(CarControllerBase):
       if self.can_auto_cruise is not None:
         self.can_auto_cruise.drive_allowed = self.stock_auto_cruise_allowed
         self.can_auto_cruise.no_lead_min_kph = self.auto_cruise_no_lead_min_kph  # KOVA kova_lowspeedlead_1220
+        self.can_auto_cruise.min_speed_lead = self.auto_cruise_min_speed_lead  # KOVA kova_minspeed_1227
         self.can_auto_cruise.update(self.frame, CC, CS)
         press = self.can_auto_cruise.press_copy(self.frame, CS)
         if press is not None and self.cancel_counter <= CANCEL_BUTTON_DELAY_FRAMES and not CC.cruiseControl.resume:
@@ -921,6 +947,15 @@ class CarController(CarControllerBase):
       # KOVA kova_beepfix_1204: every controller frame, the newest stock LFA frame that asked for the hands-off warning
       self.lfa_hands_off_hold.update(getattr(CS, "lfa_stock_nanos", 0),
                                      getattr(CS, "lfa_stock_frames", None) or [getattr(CS, "lfa_stock", {})])
+      # KOVA kova_cardlight_1225 (janpoo 12/25 21:31:11 'A'): the stock HDA answers of this step from the CarState that worked them out
+      # in this step (stock_hda_road.step_judged, the same values); asked here once when it has none, has another CarParams or was not
+      # updated since the last frame (a test stand-in or a controller frame without a CarState update).
+      # KOVA kova_cardlight_1225: 이 걸음 CarState 판정을 씀(같은 값) — 없거나·CarParams 다르거나·새 걸음이 아니면 여기서 한 번.
+      hda_judged = getattr(CS, "kova_hda_judged", None)
+      hda_step = getattr(CS, "kova_hda_step", None)
+      if hda_judged is None or hda_step is None or hda_step == self.kova_hda_step or getattr(CS, "CP", None) is not self.CP:
+        hda_judged = step_judged(self.CP)
+      self.kova_hda_step = hda_step
       long_engaged = bool(self.CP.openpilotLongitudinalControl and CC.enabled)
       long_ready = bool(self.CP.openpilotLongitudinalControl and not CC.enabled and CS.out.cruiseState.available)
       # KOVA: three cluster states from the openpilot state (janpoo 11/29 22:06 "active 상태와 enable 상태를 나누면"):
@@ -973,7 +1008,7 @@ class CarController(CarControllerBase):
         # kova_beepfix_1204 (janpoo 12/04 08:31 "A"): also up to 0.3 s after its newest frame that asked (LfaHandsOffHold): it
         # took the request down 1-2 CCNC_0x161 frames before the chime ended (rlog 000007d4 07:46:28.56, 07:49:05.58-.63)
         lfa_nanos_now = getattr(CS, "lfa_stock_nanos", 0)
-        stock_hands_off = bool(stock_hands_off_clear_enabled(self.CP) and (
+        stock_hands_off = bool(hda_judged.hands_off_clear_enabled and (  # KOVA kova_cardlight_1225: stock_hands_off_clear_enabled
           (lfa_nanos_now > 0 and 0 <= now_nanos - lfa_nanos_now <= LFA_HANDS_OFF_MAX_AGE_NS and
            lfa_hands_off(getattr(CS, "lfa_stock_frames", None) or [getattr(CS, "lfa_stock", {})])) or
           self.lfa_hands_off_hold.held(now_nanos)))
@@ -1059,12 +1094,13 @@ class CarController(CarControllerBase):
       # longitudinal one copy of each new navigation road info frame with the highway road class.
       # CarParams.alternativeExperience is read here: the host sets it after the controller exists.
       lfa_nanos = getattr(CS, "lfa_stock_nanos", 0)
-      if CC.latActive and stock_hands_off_clear_enabled(self.CP) and new_frame(lfa_nanos, self.lfa_stock_nanos_last, now_nanos):
+      # KOVA kova_cardlight_1225: hda_judged = stock_hands_off_clear_enabled / stock_hda_road_enabled of this step
+      if CC.latActive and hda_judged.hands_off_clear_enabled and new_frame(lfa_nanos, self.lfa_stock_nanos_last, now_nanos):
         for lfa in getattr(CS, "lfa_stock_frames", None) or [CS.lfa_stock]:
           can_sends.append(create_lfa_hands_off_cleared(self.packer, self.CAN, lfa))
       self.lfa_stock_nanos_last = lfa_nanos
       nav_nanos = getattr(CS, "nav_road_nanos", 0)
-      if stock_hda_road_enabled(self.CP) and new_frame(nav_nanos, self.nav_road_nanos_last, now_nanos):
+      if hda_judged.road_enabled and new_frame(nav_nanos, self.nav_road_nanos_last, now_nanos):
         can_sends.append(create_nav_road_highway(self.packer, self.CAN, CS.nav_road))
       self.nav_road_nanos_last = nav_nanos
 
@@ -1097,6 +1133,7 @@ class CarController(CarControllerBase):
       if self.stock_auto_cruise is not None:
         self.stock_auto_cruise.allowed = self.stock_auto_cruise_allowed
         self.stock_auto_cruise.no_lead_min_kph = self.auto_cruise_no_lead_min_kph  # KOVA kova_lowspeedlead_1220
+        self.stock_auto_cruise.min_speed_lead = self.auto_cruise_min_speed_lead  # KOVA kova_minspeed_1227
         self.stock_auto_cruise.update(self.frame, CC, CS)
         cruise_button = self.stock_auto_cruise.press_copy(self.frame, CS)
         if cruise_button is not None:
@@ -1122,7 +1159,16 @@ class CarController(CarControllerBase):
       if lka_steering:
         can_sends.extend(hyundaicanfd.create_adrv_messages(self.packer, self.CAN, self.frame))
       elif not angle_steering:
-        can_sends.extend(hyundaicanfd.create_fca_warning_light(self.packer, self.CAN, self.frame))
+        # KOVA kova_fcaicon_1229 (janpoo 12/29 10:08:44 글 1587276150751756449 '3', 10:14:20 글 1587277559333396552 '승인 A'): the camera's
+        # own AEB_SETTING 3 instead of 1, so the cluster does not show the orange FCA off lamp while openpilot does the longitudinal control;
+        # the other fields, the even frames and the bus stay. KOVA kova_fcaicon2_1229 (janpoo 12/29 12:11:38 글 1587307078060605683 '1. B',
+        # 13:33:43 글 1587327735221588102 '진행해'): every car of this non-HDA2, non-angle path - the camera SCC cars and the radar SCC cars too
+        # (init disables their radar for openpilot longitudinal, so their stock FCA is off and the cluster no longer says so; janpoo: the
+        # Sorento already shows no lamp, cause unverified). HDA2 above keeps 1.
+        # KOVA kova_fcaicon_1229·kova_fcaicon2_1229: 이 길의 모든 차(카메라 SCC·레이더 SCC)에 카메라 평소 값 3(계기판 주황 FCA 꺼짐 등 안 켬)
+        # — 레이더 SCC 차는 레이더를 꺼서 순정 긴급 제동이 꺼져 있어도 계기판이 안 알림(쏘렌토는 이미 안 보인다는 말씀, 까닭 미확인). HDA2 는 1 그대로.
+        can_sends.extend(hyundaicanfd.create_fca_warning_light(self.packer, self.CAN, self.frame,  # KOVA kova_fcaicon2_1229
+                                                               aeb_setting=hyundaicanfd.AEB_SETTING_ACTIVE_ASSIST))  # KOVA kova_fcaicon2_1229
       if self.frame % 2 == 0:
         hold = None
         if angle_steering:

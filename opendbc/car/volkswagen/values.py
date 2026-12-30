@@ -104,7 +104,7 @@ class CarControllerParams:
       self.LDW_STEP = 10                  # LDW_02 message frequency 10Hz
       self.ACC_HUD_STEP = 6
       self.KLR_01_STEP = 6                # KLR_01 message frequency 17Hz
-      self.STEER_DRIVER_ALLOWANCE = 60    # KOVA VW MEB: Driver torque 0.6 Nm, begin steering reduction from MAX (carrot, ID.4)
+      self.STEER_DRIVER_ALLOWANCE = 100   # Driver torque 1.0 Nm, begin steering reduction from MAX
       self.STEER_DRIVER_MAX = 300         # Driver torque 3.0 Nm, stop steering reduction at MIN
       self.STEERING_POWER_MAX = 50        # HCA_03 maximum steering power, percentage
       self.STEERING_POWER_MIN = 4         # HCA_03 minimum steering power, percentage
@@ -120,6 +120,7 @@ class CarControllerParams:
 
       # KOVA VW MEB (carrot, infiniteCable2) hold release, see mebcan.MebLongStateMachine
       self.HOLD_RELEASE_MAX_STEPS = 100           # sustain ACC_Anfahren up to ~2 s (ACC_CONTROL_STEP frames)
+      self.HOLD_CONFIRM_STEPS = 5                 # HALTEN sent at the standstill before ACC_Anfahren, 100 ms (ACC_CONTROL_STEP frames)
       self.HOLD_RELEASE_DONE_SPEED = 0.3          # m/s, above this the car has actually launched
       self.HOLD_RELEASE_SPEED = 5 * CV.KPH_TO_MS  # m/s, leave a hold through LOESEN_UEBER_RAMPE below this speed
 

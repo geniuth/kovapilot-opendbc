@@ -43,8 +43,11 @@ def hint_cp(alpha_long, fp_name="fca_bus2", vin=VIN_UNKNOWN, value=None):
 
 class TestKeptForStart(unittest.TestCase):
   def test_premise(self):
-    self.assertEqual(RX_HINT_CARS, {SELTOS})
-    self.assertEqual(BOUND_CARS, {SELTOS})
+    # KOVA kova_palimoved_1228 (janpoo 12/28 15:15:10 '차량을 한정짓지마', 17:16:40 'A'): the bound cars are a structure rule now, the
+    # Seltos one of them (test_hyundai_scc_moved_any_1228 holds the rule and its list). was: RX_HINT_CARS == BOUND_CARS == {SELTOS}
+    # KOVA: 묶는 차 = 구조 규칙(셀토스 포함), 목록은 새 시험이 지킴
+    self.assertIn(SELTOS, RX_HINT_CARS)
+    self.assertEqual(RX_HINT_CARS, BOUND_CARS)
     # rx_clean is no part of the kept value (what card passes compares as before)
     self.assertEqual(kept(VIN_A), RadarSccKept(SELTOS, VIN_A, True))
     self.assertEqual(hash(kept(VIN_A)), hash(RadarSccKept(SELTOS, VIN_A, True)))
@@ -56,10 +59,13 @@ class TestKeptForStart(unittest.TestCase):
       value = kept(kept_vin, moved, rx_clean)
       got = kept_for_start(value, SELTOS, start_vin)
       with self.subTest(kept_vin=kept_vin, start_vin=start_vin, moved=moved, rx_clean=rx_clean):
-        if kept_vin == VIN_A and start_vin == VIN_A:
+        # KOVA kova_seltosfw_1224 (janpoo 12/24 20:48:22 'C안으로해'): the values are tables now: two equal known ones are this
+        # vehicle (VIN_UNKNOWN too), every other clean moved one is the receive hint (no VIN condition).
+        # was: only VIN_A/VIN_A this vehicle's, VIN_A/VIN_B False
+        if kept_vin == start_vin and kept_vin:
           self.assertIs(got, value)  # this vehicle's result: as before
-        elif moved and rx_clean and not (kept_vin == VIN_A and start_vin == VIN_B):
-          self.assertEqual(got, SccRxHint(SELTOS))  # a VIN unknown on one side: the receive path only
+        elif moved and rx_clean:
+          self.assertEqual(got, SccRxHint(SELTOS))  # not this vehicle's: the receive path only
         else:
           self.assertIs(got, False)  # as before: no check of this vehicle
     # another car's start, another car's record, the 12/07 values: as before
@@ -91,9 +97,10 @@ class TestReceivePathOnly(unittest.TestCase):
     for alpha_long in (False, True):
       # no FCA11 in the fingerprint (no camera SCC path for it): the same bytes as without
       self.assertEqual(hint_cp(alpha_long, "no_fca").to_bytes(), run_get_car(SELTOS, VIN_UNKNOWN, FINGERPRINTS["no_fca"], alpha_long).to_bytes())
-      # two known VINs that differ: another vehicle, as before
+      # KOVA kova_seltosfw_1224 (janpoo 12/24 20:48:22 'C안으로해'): two known VINs that differ change nothing now (no VIN
+      # condition): the receive path, as with a VIN unknown. was: the bytes without it (another vehicle)
       self.assertEqual(hint_cp(alpha_long, vin=VIN_B, value=kept(VIN_A)).to_bytes(),
-                       run_get_car(SELTOS, VIN_B, FINGERPRINTS["fca_bus2"], alpha_long).to_bytes())
+                       hint_cp(alpha_long, vin=VIN_B).to_bytes())
       # an unclean window or a stock record: as before
       for value in (kept(rx_clean=False), kept(moved=False)):
         self.assertEqual(hint_cp(alpha_long, value=value).to_bytes(),
@@ -101,7 +108,10 @@ class TestReceivePathOnly(unittest.TestCase):
 
   def test_a_hint_changes_no_other_car(self):
     for platform, fp_name, alpha_long in itertools.product(sorted(map(str, CAR)), ("fca_bus2", "canfd_angle"), (False, True)):
-      if platform == SELTOS:
+      # KOVA kova_palimoved_1228 (janpoo 12/28 15:15:10 '차량을 한정짓지마', 17:16:40 'A'): every bound car takes its own hint now (the
+      # Seltos path; test_hyundai_scc_moved_any_1228 holds their cells), the other cars here. was: platform == SELTOS
+      # KOVA: '다른 차' 범위에서 셀토스만 빼던 자리 → 규칙 차를 뺌
+      if platform in BOUND_CARS:
         continue
       with self.subTest(platform=platform, fp=fp_name, alpha_long=alpha_long):
         none = params(platform, FINGERPRINTS[fp_name], alpha_long, False)
@@ -120,8 +130,13 @@ class TestReceivePathOnly(unittest.TestCase):
     self.assertTrue(apply_scc_rx_hint(ret, SccRxHint(SELTOS)))
     self.assertEqual(ret.flags, flags | HyundaiFlags.CAMERA_SCC.value)
     self.assertTrue(radar_scc_longitudinal_rests(base(), SccRxHint(SELTOS)))
-    sonata = params(CAR.HYUNDAI_SONATA, FINGERPRINTS["fca_bus2"], True, False)
-    self.assertFalse(radar_scc_longitudinal_rests(sonata, SccRxHint(SELTOS)))  # another car's hint changes nothing
+    # KOVA kova_palimoved_1228 (janpoo 12/28 15:15:10 '차량을 한정짓지마', 17:16:40 'A'): the Sonata is a bound car now (it rests until its
+    # own check); another car = a CAN car with openpilot longitudinal outside the bound cars. was: CAR.HYUNDAI_SONATA
+    # KOVA: '다른 차' 예 = 규칙 밖 CAN 롱컨 차
+    other = next(p for p in CAR if not p.config.flags & (HyundaiFlags.CANFD | HyundaiFlags.LEGACY | HyundaiFlags.UNSUPPORTED_LONGITUDINAL)
+                 and str(p) not in BOUND_CARS)
+    other_car = params(other, FINGERPRINTS["fca_bus2"], True, False)
+    self.assertFalse(radar_scc_longitudinal_rests(other_car, SccRxHint(SELTOS)))  # another car's hint changes nothing
 
 
 class TestHintSendsAndPanda(unittest.TestCase):

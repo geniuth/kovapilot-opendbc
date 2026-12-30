@@ -85,6 +85,8 @@ class MebLongStateMachine:
   * hold confirmation is ESC_50.Motion_State == 3 on MK1 (carstate), so the release starts when the car really stopped
   * a release from a hold is requested (ACC_Anfahren + ANFAHREN) as soon as the planner wants >= 0.2 m/s^2 in pid, and the
     request is sustained up to HOLD_RELEASE_MAX_STEPS until the car moves, so a creep stop behind a lead never gets stuck
+  * the car takes the release only after a HALTEN at the standstill itself: the release waits for HOLD_CONFIRM_STEPS of it, and
+    a release that does not move the car within HOLD_RELEASE_MAX_STEPS goes back to HALTEN and is asked again
   * never a drive-off while VMM_02.Long_Control_Inhibit (after a hard driver brake at low speed), it faults TSK
   * LOESEN_UEBER_RAMPE for 100 ms at the start of a driver override and after disengaging or faulting, and from a hold up to
     HOLD_RELEASE_SPEED, as HALTEN/ANFAHREN -> KEINE_ANFORDERUNG faults the car into park
@@ -96,6 +98,8 @@ class MebLongStateMachine:
     self.CCP = CCP
 
     self.hold_release_frames = 0  # KOVA VW MEB
+    self.hold_sent_frames = 0  # KOVA VW MEB: HALTEN frames sent at this standstill
+    self.release_sent_frames = 0  # KOVA VW MEB: ANFAHREN frames sent without the car moving
     self.long_override_counter = 0
     self.long_disabled_counter = 0
 
@@ -114,7 +118,17 @@ class MebLongStateMachine:
     # KOVA VW MEB: The car latches its own hold at a stop, also after creeping to a stop behind a lead in pid. Request the drive-off
     # whenever openpilot wants to accelerate out of the hold; only above 0.2 m/s^2 so tiny accel values can't unlatch it
     # and roll back on a hill.
-    begin_release = lcs == LongCtrlState.pid and esp_hold and accel >= 0.2 and not long_control_inhibit
+    want_release = lcs == LongCtrlState.pid and esp_hold and accel >= 0.2 and not long_control_inhibit
+
+    # KOVA VW MEB (geniu 2026-12-23): when the lead leaves just before the full stop, stopping -> pid sent LOESEN_UEBER_RAMPE and
+    # then ANFAHREN with no HALTEN at the standstill, and the ID.4 stayed held for 3-5 s until the gas pedal (drives 12-22 and 12-23:
+    # 0 of 4 such releases moved the car, 9 of 9 after 60 ms or more of HALTEN did, within 0.2-1.1 s).
+    # KOVA: 완전히 멈춘 뒤 HALTEN 을 먼저 보내야 출발 요청이 먹는다. 2초 안에 안 움직이면 HALTEN 부터 다시.
+    if want_release and self.release_sent_frames >= self.CCP.HOLD_RELEASE_MAX_STEPS:
+      self.hold_sent_frames = 0
+      self.hold_release_frames = 0
+    begin_release = want_release and self.hold_sent_frames >= self.CCP.HOLD_CONFIRM_STEPS
+    confirming_hold = want_release and not begin_release
 
     # keep requesting the release until the car really moves; esp_hold drops as soon as the car acknowledges it
     if begin_release:
@@ -143,10 +157,17 @@ class MebLongStateMachine:
     if CC.enabled:
       if long_override:
         accel = self.CCP.ACCEL_OVERRIDE  # the car expects a non-inactive accel while overriding
-      elif full_stop:
+      elif full_stop or (confirming_hold and not starting):  # KOVA VW MEB: HALTEN goes out as at every other full stop
         accel = self.CCP.ACCEL_INACTIVE  # newer gen errors on a non-neutral value at full stop
     else:
       accel = self.CCP.ACCEL_INACTIVE
+
+    # KOVA VW MEB: counted for this standstill only; a running release keeps its HALTEN
+    if esp_hold and acc_hold_type == ACC_HMS_HOLD:
+      self.hold_sent_frames += 1
+    elif acc_hold_type != ACC_HMS_RELEASE:
+      self.hold_sent_frames = 0
+    self.release_sent_frames = self.release_sent_frames + 1 if esp_hold and acc_hold_type == ACC_HMS_RELEASE else 0
 
     self.prev_acc_hold_type = acc_hold_type
     self.acc_status = acc_status

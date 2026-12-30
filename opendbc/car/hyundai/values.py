@@ -86,10 +86,23 @@ class HyundaiSafetyFlags(IntFlag):
   # steering.driver_blinker_adrv_hold). 4096 = the bit above CANFD_SPAS_BLINKER (ALTERNATIVE_EXPERIENCE has only 1, 2, 4 left).
   # KOVA kova_adrvhold2_1209: 운전자 깜빡이 유지를 0x1EA 로(판다가 사본의 byte 3 비트 5·6 을 카메라 값에 OR). 시동마다 kovapilot 이 세움.
   CANFD_ADRV_BLINK_HOLD = 4096
+  # KOVA kova_caricons_1223b (janpoo 12/23 14:14:25 글 1585163651411615745 '네모 말고 최소 승용 형태', 14:55:38 글 1585174023539789946 'D',
+  # 15:56:39 글 1585189378257461290 '사용자 설정없이 ... 흰색 네모인 경우는 바꿔서 보내게'): the camera CCNC_0x162 on its way to the car
+  # shows a white box (the car the camera follows) in its five object cells (front, front left, front right, rear left, rear
+  # right) as a white car in the same place and - KOVA kova_caricons_1223d (janpoo 21:43:07 글 1585276571076268043 '흰색 네모는 흰색
+  # 승용 회색 네모는 회색 승용으로 … 카메라에서 데이터가 차량모양에 맞게 나온다면 그대로') - a gray box as a gray car; a cell the
+  # camera already sends as a car shape stays (safety/modes/hyundai_canfd.h); only on angle steering.
+  # No setting: kovapilot sets it every start on a supported car (vehicle/cluster_car_icons.py). 8192 = the bit above
+  # CANFD_ADRV_BLINK_HOLD (safetyParam UInt16: 16384 and 32768 left).
+  # KOVA kova_caricons_1223b·1223d: 계기판 0x162 다섯 칸의 흰 네모(카메라가 따라가는 앞차)를 같은 자리 흰 승용 그림으로, 회색 네모는
+  # 회색 승용으로(1223d), 카메라가 이미 차 모양으로 보낸 칸은 그대로(각도 조향만). 설정 없음 — 지원 차면 kovapilot 이 시동마다 세움.
+  CANFD_CCNC_CAR_ICONS = 8192
   # KOVA EV5: angle steering car whose steering wheel buttons come in CRUISE_BUTTONS_ALT2 (0x10B), not 0x1CF or 0x1AA.
   # Only with CANFD_ANGLE_STEERING and without CANFD_ALT_BUTTONS (safety/modes/hyundai_canfd.h).
-  # KOVA EV5: 핸들 버튼이 0x10B 로 오는 각도 조향 차.
-  CANFD_ALT2_BUTTONS = 8192
+  # 16384, not 8192: 8192 is CANFD_CCNC_CAR_ICONS above, which kovapilot sets on every angle steering car with the camera 0x162
+  # (32768 is the last bit left of safetyParam UInt16).
+  # KOVA EV5: 핸들 버튼이 0x10B 로 오는 각도 조향 차. 8192 는 위 계기판 차 그림 비트라 16384 를 씀.
+  CANFD_ALT2_BUTTONS = 16384
 
 
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:

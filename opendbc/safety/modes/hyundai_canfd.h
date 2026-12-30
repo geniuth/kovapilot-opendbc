@@ -51,6 +51,12 @@
 #define HYUNDAI_CANFD_SCC_ADDR_CHECK(scc_bus)                                                                            \
   {.msg = {{0x1a0, (scc_bus), 32, 50U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
+// KOVA EV5: the steering wheel buttons are in 0x10B (CANFD_ALT2_BUTTONS): the alternative buttons on angle steering, where
+// hyundai_canfd_init takes no 0x1AA car. KOVA EV5: 각도 조향 + 다른 버튼 = 0x10B(0x1AA 차는 각도 조향에서 안 받음).
+static bool hyundai_canfd_alt2_buttons(void) {
+  return safety_setup.hyundai_canfd_angle_steering && safety_setup.hyundai_canfd_alt_buttons;
+}
+
 static unsigned int hyundai_canfd_get_lka_addr(void) {
   return safety_setup.hyundai_canfd_lka_steer_msg_alt ? 0x110U : 0x50U;
 }
@@ -363,22 +369,85 @@ static bool hyundai_canfd_ldw_tx_kept(const CANPacket_t *msg) {
   return ldw;
 }
 
-// safety_fwd_replace (CCNC_0x162 part): the camera frame on its way to the car, only with the flag
+// KOVA kova_caricons_1223b (janpoo 12/23 14:14:25 글 1585163651411615745 '앞차·옆 앞뒤 차가 네모로만 보임 → 최소 승용 형태',
+// 14:55:38 글 1585174023539789946 'D', 15:56:39 글 1585189378257461290 '사용자 설정없이 카메라에서 전달되는 데이터가 흰색 네모인
+// 경우는 바꿔서 보내게'): with CANFD_CCNC_CAR_ICONS (angle steering only; no setting - kovapilot sets it every start on a supported
+// car) the camera CCNC_0x162 (bus 2, 32 bytes) on its way to the car shows a white box (2, the car the camera follows) in its five
+// cluster cells as a white car (4) and, since kova_caricons_1223d, a gray box (1) as a gray car (3). The cells (5 bits each, our DBC BO_ 354): LEAD 64|5 (byte 8
+// bits 0-4), LEAD_LEFT 112|5 (byte 14 bits 0-4), LEAD_RIGHT 136|5 (byte 17 bits 0-4), LEAD_LEFT_REAR_STATUS 167|5@0 (byte 20 bits
+// 3-7), LEAD_RIGHT_REAR_STATUS 196|5@0 (byte 24 bits 0-4). Every other value (0 hidden, 3-29 - a shape the camera already sends -, 30, 31) stays, LEAD_ALT
+// (88|5: its 3 and 4 are cones) is not touched, and so are the distances, lateral positions, faults, VIBRATE, speed limit, the
+// counter and every other bit; the checksum is redone only when a cell changed. No host value goes in; without the flag or on any
+// other car the bytes are as before.
+// KOVA kova_caricons_1223b: 비트(각도 조향만, 설정 없이 지원 차면 kovapilot 이 시동마다 세움)면 차로 넘기는 카메라 0x162 다섯 칸의
+// KOVA kova_caricons_1223b·1223d: 흰 네모(2, 카메라가 따라가는 앞차) → 흰 승용(4) · 회색 네모(1) → 회색 승용(3)(1223d). 그 밖 값·ALT 칸·거리·옆 위치·경고·
+// KOVA kova_caricons_1223b: 진동·카운터·나머지 비트 그대로, 바뀐 칸이 있을 때만 체크섬 다시. 호스트 값 0.
+// KOVA kova_caricons_1223d (janpoo 12/23 21:43:07 글 1585276571076268043 '사용자 설정에서 다시 빼자 앞차 옆차 다 흰색 승용 잘 나와
+// 원래대로. 흰색 네모는 흰색 승용 회색 네모는 회색 승용으로 표시하고 만약 카메라에서 데이터가 차량모양에 맞게 나온다면 그대로 쓰고'):
+// back to this panda-only way (the kova_caricons_1223c host copy with the picture numbers and its two app settings are gone),
+// plus the gray box (1) -> gray car (3); a cell the camera already sends as a car shape (any value but 1 and 2) is used as it is.
+// KOVA kova_caricons_1223d: 앱 설정·콤마 사본 번호(1223c) 없이 판다 혼자, 회색 네모(1) → 회색 승용(3) 한 덩이 더함. 카메라가 이미 차 모양 등으로 보낸 칸은 그대로.
+#define HYUNDAI_CANFD_CCNC_162_CELLS 5U
+#define HYUNDAI_CANFD_CCNC_162_TYPE_MASK 0x1FU
+#define HYUNDAI_CANFD_CCNC_162_WHITE_BOX 2U  // DBC VAL_ 354 LEAD: 2 white box (the car the camera follows)
+#define HYUNDAI_CANFD_CCNC_162_WHITE_CAR 4U  // DBC VAL_ 354 LEAD: 4 white car
+#define HYUNDAI_CANFD_CCNC_162_GRAY_BOX 1U  // DBC VAL_ 354 LEAD: 1 gray box (KOVA kova_caricons_1223d)
+#define HYUNDAI_CANFD_CCNC_162_GRAY_CAR 3U  // DBC VAL_ 354 LEAD: 3 gray car (KOVA kova_caricons_1223d)
+static bool hyundai_canfd_ccnc_162_car_icons_enabled(void) {
+  return safety_setup.hyundai_canfd_ccnc_car_icons;
+}
+
+// the five cells of out (5 bits from cell_shift in byte cell_byte): 2 white box -> 4 white car, 1 gray box -> 3 gray car
+// (kova_caricons_1223d), every other value as is; true if one changed
+static bool hyundai_canfd_ccnc_162_car_icons(CANPacket_t *out) {
+  static const uint8_t cell_byte[HYUNDAI_CANFD_CCNC_162_CELLS] = {8U, 14U, 17U, 20U, 24U};
+  static const uint8_t cell_shift[HYUNDAI_CANFD_CCNC_162_CELLS] = {0U, 0U, 0U, 3U, 0U};
+  bool changed = false;
+  for (uint8_t i = 0U; i < HYUNDAI_CANFD_CCNC_162_CELLS; i++) {
+    const uint32_t b = out->data[cell_byte[i]];
+    const uint32_t mask = ((uint32_t)HYUNDAI_CANFD_CCNC_162_TYPE_MASK) << cell_shift[i];
+    const uint32_t type = (b & mask) >> cell_shift[i];
+    if (type == HYUNDAI_CANFD_CCNC_162_WHITE_BOX) {
+      out->data[cell_byte[i]] = (uint8_t)((b & ~mask) | (((uint32_t)HYUNDAI_CANFD_CCNC_162_WHITE_CAR) << cell_shift[i]));
+      changed = true;
+    }
+    if (type == HYUNDAI_CANFD_CCNC_162_GRAY_BOX) {  // KOVA kova_caricons_1223d: 회색 네모 → 회색 승용
+      out->data[cell_byte[i]] = (uint8_t)((b & ~mask) | (((uint32_t)HYUNDAI_CANFD_CCNC_162_GRAY_CAR) << cell_shift[i]));
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// safety_fwd_replace (CCNC_0x162 part): the camera frame on its way to the car, only with a flag
+// KOVA kova_caricons_1223b: one function for both changes of this frame: (1) the VIBRATE bit (kova_ldwvib_1209, its condition and
+// change as before), (2) the white boxes - and since kova_caricons_1223d the gray boxes - of the five object cells (CANFD_CCNC_CAR_ICONS,
+// also without (1)), then one checksum if either changed.
+// KOVA kova_caricons_1223b: 0x162 한 함수 — ① 진동 비트(조건·동작 그대로) ② 흰·회색(1223d) 네모 칸(진동 꺼져 있어도) → 하나라도 바뀌면 체크섬 한 번.
 static bool hyundai_canfd_ldw_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
   bool replaced = false;
-  if (hyundai_canfd_lane_departure_haptic_enabled() && msg_matches(msg, 0x162U, 2U, 32U)) {
-    const bool host_fresh = safety.hyundai_ldw_host_seen &&
-                            (safety_get_ts_elapsed(safety_ts, safety.hyundai_ldw_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
-    if (host_fresh && (safety.hyundai_ldw_host_vibrate == 1U) && (hyundai_canfd_ccnc_162_vibrate(msg->data) == 0U)) {
-      CANPacket_t out = *to_send;
-      out.data[6] = (uint8_t)(out.data[6] | HYUNDAI_CANFD_CCNC_162_VIBRATE_BIT);
+  if (msg_matches(msg, 0x162U, 2U, 32U)) {
+    CANPacket_t out = *to_send;
+    if (hyundai_canfd_lane_departure_haptic_enabled()) {
+      const bool host_fresh = safety.hyundai_ldw_host_seen &&
+                              (safety_get_ts_elapsed(safety_ts, safety.hyundai_ldw_host_ts) < HYUNDAI_CANFD_CCNC_HOST_MAX_AGE_US);
+      if (host_fresh && (safety.hyundai_ldw_host_vibrate == 1U) && (hyundai_canfd_ccnc_162_vibrate(msg->data) == 0U)) {
+        out.data[6] = (uint8_t)(out.data[6] | HYUNDAI_CANFD_CCNC_162_VIBRATE_BIT);
+        replaced = true;
+      }
+    }
+    if (hyundai_canfd_ccnc_162_car_icons_enabled()) {
+      if (hyundai_canfd_ccnc_162_car_icons(&out)) {
+        replaced = true;
+      }
+    }
+    if (replaced) {
       const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
       out.data[0] = (uint8_t)(chksum & 0xFFU);
       out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
       for (uint8_t i = 0U; i < 32U; i++) {
         to_send->data[i] = out.data[i];
       }
-      replaced = true;
     }
   }
   return replaced;
@@ -505,6 +574,24 @@ static void hyundai_canfd_rx_unchecked_hook(const CANPacket_t *msg) {
     } else {
       // not read here
     }
+  } else if (msg->addr == 0x12AU) {
+    // KOVA kova_ioniq5mdpslka_1226 (janpoo 12/26 16:00:04 글 1586277401766395997, 16:10:36 글 1586280052583305287 '승인'): without
+    // angle steering the newest camera LFA 0x12A (bus 2): valid (16 bytes, checksum), its time and whether its ActToiSta (bits 52-53)
+    // is 0, in the CAN fields of declarations.h (hyundai_can_host_main_seen) for hyundai_canfd_mdps_fwd_replace. An invalid one ends
+    // the last valid one. Not an RX check: a car without this frame steers as before.
+    // KOVA kova_ioniq5mdpslka_1226: 각도 아닌 꼴 — 카메라 0x12A(버스 2) 최신 장이 맞는지(16 B·검사값)·시각·요청(ActToiSta) 0 인지. 틀린 장이면
+    // 앞 장도 안 씀. rx check 아님(이 장이 없는 차도 조향 그대로).
+    if (msg->bus == 2U) {
+      const bool valid = msg_matches(msg, 0x12AU, 2U, 16U) &&
+                         (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg));
+      safety.hyundai_can_host_main_seen = valid;
+      if (valid) {
+        safety.hyundai_can_host_main_ts = safety_ts;
+        safety.hyundai_can_cluster_idle = ((msg->data[6] >> 4U) & 0x3U) == 0U;
+      }
+    }
+  } else {
+    // not read here
   }
 }
 
@@ -1376,6 +1463,59 @@ static bool hyundai_canfd_adrv_fwd_replace(const CANPacket_t *msg, CANPacket_t *
   return replaced;
 }
 
+// KOVA kova_ioniq5mdpslka_1226 (janpoo 12/26 15:06:08 글 1586263830898671617 '1. A', 16:00:04 글 1586277401766395997 '차량에 특정
+// 짓지 않고 이 신호가 나오면 적용하는걸로 안되나?', 16:10:36 글 1586280052583305287 '승인'): while openpilot steers, the car MDPS frame
+// (0xEA, bus 0, 24 bytes) that panda forwards to the camera (ADRV, bus 2) says 'LKA steering active' (MDPS_LkaToiActvSta, bits
+// 48-49, 1) although the camera asked for no steering (its LFA 0x12A ActToiSta 0); the camera then shows 'lane change assist
+// check' (ADRV_0x1ea HDA_MODE2 5) 0.6 s later (IONIQ 5 rlog 00000006: 10 of 11 steering starts, off 0.1 s after the steering ends,
+// kova_ioniq5lca3_1226). For every car without angle steering (that mode sends its own mirror and does not forward this frame):
+// only when the car frame has the value 1 and a valid checksum and the newest camera LFA 0x12A is valid, less than
+// HYUNDAI_CANFD_MDPS_CAM_LFA_MAX_AGE_US old and asks no steering, the copy towards the camera gets 0 in those two bits and a new
+// checksum; the counter and every other byte stay the car's. Value 1 with a camera request, any other value (2, 3), no, an old or
+// an invalid camera frame, another id, bus or length, a relay malfunction (safety.h fwd_replace_copy): the car's bytes. 0 to 1: below.
+// KOVA kova_ioniq5mdpslka_1226: 콤마가 조향하면 MDPS 가 'LKA 조향 중'(1)을 알리고 판다가 그대로 카메라(ADRV)로 넘겨, 조향을 안 시킨
+// 카메라가 0.6초 뒤 '차로 변경 보조 점검'을 냄(아이오닉5 6번 주행 11번 중 10번). 각도 아닌 모든 차에서, 차 장이 1·검사값 맞음 ∧ 카메라
+// 0x12A 최신 장이 맞고 0.1초 안 ∧ 요청 0 일 때만 카메라로 가는 사본의 그 2비트를 0·검사값 다시(카운터·다른 바이트 그대로). 그 밖엔 차 것 그대로.
+// KOVA kova_ioniq5fcw2_1228 (janpoo 12/28 23:02:10 글 1587108405619859490 'A', 23:10:26 글 1587110483633377425 'A'): the other way too,
+// so the copy says what the camera asks. IONIQ 5 rlogs 12/28 (0000000a, 0000000b): the LFA button also turns the camera's own LFA on,
+// it asks steering that panda blocks, the copy says 0 and 0.55-0.58 s later the camera shows its check (0x1EA HDA_MODE2 5, 3 of 3;
+// 165 s of request 1 with copy 1: none). Car value 0 with a valid checksum and MDPS_LkaFailSta (bits 54-55) 0 while the newest camera
+// LFA 0x12A is valid, less than HYUNDAI_CANFD_MDPS_CAM_LFA_MAX_AGE_US old and asks steering (ActToiSta 1, 2 or 3): 1 in those two bits
+// and a new checksum; the counter and every other byte (the fault bits too) stay the car's. An MDPS fault: the car's bytes.
+// KOVA kova_ioniq5fcw2_1228: 반대쪽도(사본 = 카메라 요청) — LFA 버튼으로 카메라가 자기 LFA 를 켜 조향을 요청하는데 사본이 0 이면 0.55~0.58초
+// 뒤 점검(12/28 아이오닉5 3번 다). 차 장이 0·검사값 맞음·MDPS 고장(MDPS_LkaFailSta) 0 ∧ 카메라 최신 장 맞음·0.1초 안·요청 있음 → 1·검사값 다시.
+#define HYUNDAI_CANFD_MDPS_CAM_LFA_MAX_AGE_US 100000U
+static bool hyundai_canfd_mdps_fwd_replace(const CANPacket_t *msg, CANPacket_t *to_send) {
+  bool replaced = false;
+  const bool cam_fresh = safety.hyundai_can_host_main_seen &&
+                         (safety_get_ts_elapsed(safety_ts, safety.hyundai_can_host_main_ts) < HYUNDAI_CANFD_MDPS_CAM_LFA_MAX_AGE_US);
+  if (!safety_setup.hyundai_canfd_angle_steering && msg_matches(msg, 0xEAU, 0U, 24U) && cam_fresh &&
+      (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg))) {
+    const uint8_t lka = (uint8_t)(msg->data[6] & 0x3U);
+    uint8_t lka_cam = lka;
+    if ((lka == 1U) && safety.hyundai_can_cluster_idle) {
+      lka_cam = 0U;
+    } else if ((lka == 0U) && !safety.hyundai_can_cluster_idle && (((msg->data[6] >> 6U) & 0x3U) == 0U)) {
+      // KOVA kova_ioniq5fcw2_1228: 0 to 1, the camera asks steering and MDPS_LkaFailSta is 0. KOVA: 카메라 요청·MDPS 고장 0 → 1
+      lka_cam = 1U;
+    } else {
+      // the car's value
+    }
+    if (lka_cam != lka) {
+      CANPacket_t out = *to_send;
+      out.data[6] = (uint8_t)((msg->data[6] & 0xFCU) | lka_cam);
+      const uint32_t chksum = hyundai_common_canfd_compute_checksum(&out);
+      out.data[0] = (uint8_t)(chksum & 0xFFU);
+      out.data[1] = (uint8_t)((chksum >> 8U) & 0xFFU);
+      for (uint8_t i = 0U; i < 24U; i++) {
+        to_send->data[i] = out.data[i];
+      }
+      replaced = true;
+    }
+  }
+  return replaced;
+}
+
 // safety_fwd_replace: the four named frames (hyundai_canfd_hooks fwd_replace_addr, fwd_replace_addr2, fwd_replace_addr3 and,
 // KOVA kova_lfagreen3_1208, fwd_replace_addr4)
 static bool hyundai_canfd_fwd_replace_hook(const CANPacket_t *msg, CANPacket_t *to_send) {
@@ -1389,7 +1529,11 @@ static bool hyundai_canfd_fwd_replace_hook(const CANPacket_t *msg, CANPacket_t *
     replaced = hyundai_canfd_lfahda_fwd_replace(msg, to_send);
   } else if (msg->addr == 0x162U) {
     // KOVA kova_ldwvib_1209: the fifth named frame (fwd_replace_addr5), CCNC_0x162 towards the car. KOVA: 다섯째, 차로 가는 0x162
+    // KOVA kova_caricons_1223b·1223d: also the white and gray boxes of its five object cells (CANFD_CCNC_CAR_ICONS). KOVA: 흰·회색 네모 칸도 같은 함수에서
     replaced = hyundai_canfd_ldw_fwd_replace(msg, to_send);
+  } else if (msg->addr == 0xEAU) {
+    // KOVA kova_ioniq5mdpslka_1226: the sixth named frame (fwd_replace_addr6), the car MDPS towards the camera. KOVA: 여섯째, 카메라로 가는 차 MDPS
+    replaced = hyundai_canfd_mdps_fwd_replace(msg, to_send);
   } else {
     replaced = hyundai_canfd_hda_fwd_replace(msg, to_send);
   }
@@ -1527,9 +1671,8 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   }
 
   // cruise buttons
-  const unsigned int alt_button_addr = safety_setup.hyundai_canfd_alt2_buttons ? 0x10bU : 0x1aaU;
-  const bool alt_button_msg = safety_setup.hyundai_canfd_alt_buttons || safety_setup.hyundai_canfd_alt2_buttons;
-  const unsigned int button_addr = alt_button_msg ? alt_button_addr : 0x1cfU;
+  const unsigned int alt_button_addr = hyundai_canfd_alt2_buttons() ? 0x10bU : 0x1aaU;
+  const unsigned int button_addr = safety_setup.hyundai_canfd_alt_buttons ? alt_button_addr : 0x1cfU;
   if (msg_matches(msg, button_addr, pt_bus)) {
     bool main_button = false;
     bool lfa_button = false;
@@ -1540,7 +1683,7 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
       lfa_button = GET_BIT(msg, 23U);
       safety.hyundai_hda_driver_seen = true;
       safety.hyundai_hda_driver_pressed = (msg->data[2] != 0U) || !hyundai_canfd_buttons_other_bits_idle(msg);
-    } else if (safety_setup.hyundai_canfd_alt2_buttons) {
+    } else if (hyundai_canfd_alt2_buttons()) {
       // KOVA EV5: CRUISE_BUTTONS (byte 10 bits 0-3): 1 RES, 2 SET, 4 CANCEL, 8 MAIN; LFA is byte 10 bit 7
       const uint8_t alt2_button = msg->data[10] & 0xFU;
       main_button = alt2_button == 8U;
@@ -1903,7 +2046,7 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     bool allowed = (is_cancel && safety.cruise_engaged_prev) || (is_resume && safety.controls_allowed);
     // angle steering sends 0x1CF only for stock HDA sync with openpilot longitudinal or stock automatic cruise with stock
     // longitudinal (bus 2 only, see the TX lists), never cancel, resume only as a camera set speed step while moving
-    if (safety_setup.hyundai_canfd_alt2_buttons) {
+    if (hyundai_canfd_alt2_buttons()) {
       allowed = false;  // KOVA EV5: this car has no 0x1CF, nothing presses it
     } else if (safety_setup.hyundai_canfd_angle_steering) {
       if (hyundai_canfd_hda_replace_enabled()) {
@@ -2082,8 +2225,8 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   const uint16_t HYUNDAI_PARAM_CANFD_ANGLE_STEERING = 1024;
   const uint16_t HYUNDAI_PARAM_CANFD_SPAS_BLINKER = 2048;
   const uint16_t HYUNDAI_PARAM_CANFD_ADRV_BLINK_HOLD = 4096;  // KOVA kova_adrvhold2_1209: 운전자 깜빡이 0x1EA 유지
-
-  const uint16_t HYUNDAI_PARAM_CANFD_ALT2_BUTTONS = 8192;  // KOVA EV5: buttons in 0x10B
+  const uint16_t HYUNDAI_PARAM_CANFD_CCNC_CAR_ICONS = 8192;  // KOVA kova_caricons_1223b·1223d: 계기판 흰 네모→흰 승용·회색 네모→회색 승용
+  const uint16_t HYUNDAI_PARAM_CANFD_ALT2_BUTTONS = 16384;  // KOVA EV5: buttons in 0x10B
 
   static const CanMsg HYUNDAI_CANFD_LKA_STEER_MSG_TX_MSGS[] = {
     HYUNDAI_CANFD_LKA_STEER_MSG_COMMON_TX_MSGS(0, 1)
@@ -2170,8 +2313,10 @@ static safety_config hyundai_canfd_init(uint16_t param) {
 
   hyundai_common_init(param);
 
-  safety_setup.hyundai_canfd_alt_buttons = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ALT_BUTTONS);
-  safety_setup.hyundai_canfd_alt2_buttons = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ALT2_BUTTONS);
+  // KOVA EV5: the 0x10B buttons are kept in hyundai_canfd_alt_buttons too (hyundai_canfd_alt2_buttons tells them apart)
+  const bool alt_buttons = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ALT_BUTTONS);
+  const bool alt2_buttons = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ALT2_BUTTONS);
+  safety_setup.hyundai_canfd_alt_buttons = alt_buttons || alt2_buttons;
   safety_setup.hyundai_canfd_lka_steer_msg_alt = GET_FLAG(param, HYUNDAI_PARAM_CANFD_LKA_STEER_MSG_ALT);
   safety_setup.hyundai_canfd_angle_steering = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ANGLE_STEERING);
   // the turn signal frames go to the car bus, bus 0 only on the camera SCC harness
@@ -2181,14 +2326,20 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   // the turn signal frames on angle steering. KOVA kova_adrvhold2_1209: 깜빡이 비트·각도 조향일 때만.
   safety_setup.hyundai_canfd_adrv_blink_hold = GET_FLAG(param, HYUNDAI_PARAM_CANFD_ADRV_BLINK_HOLD) &&
                                                safety_setup.hyundai_canfd_spas_blinker && safety_setup.hyundai_canfd_angle_steering;
+  // KOVA kova_caricons_1223b (janpoo 12/23 14:55:38 'D', 15:56:39 '사용자 설정없이') + kova_caricons_1223d (21:43:07 '사용자 설정에서
+  // 다시 빼자'): the cluster white box as a white car and the gray box as a gray car (hyundai_canfd_ccnc_162_car_icons), only on
+  // angle steering; kovapilot sets the bit every start on a supported car (no setting).
+  // KOVA kova_caricons_1223b·1223d: 계기판 흰 네모→흰 승용·회색 네모→회색 승용, 각도 조향일 때만(지원 차면 kovapilot 이 시동마다 세움, 설정 없음).
+  safety_setup.hyundai_canfd_ccnc_car_icons = GET_FLAG(param, HYUNDAI_PARAM_CANFD_CCNC_CAR_ICONS) &&
+                                              safety_setup.hyundai_canfd_angle_steering;
 
   if (safety_setup.hyundai_canfd_angle_steering &&
-      (!safety_setup.hyundai_camera_scc || safety_setup.hyundai_canfd_lka_steer_msg || safety_setup.hyundai_canfd_alt_buttons ||
+      (!safety_setup.hyundai_camera_scc || safety_setup.hyundai_canfd_lka_steer_msg || alt_buttons ||
        !safety_setup.hyundai_ev_gas_signal)) {
     return (safety_config){NULL, 0, NULL, 0, true};  // NOLINT(readability/braces)
   }
   // KOVA EV5: the 0x10B buttons are only known on angle steering
-  if (safety_setup.hyundai_canfd_alt2_buttons && !safety_setup.hyundai_canfd_angle_steering) {
+  if (alt2_buttons && !safety_setup.hyundai_canfd_angle_steering) {
     return (safety_config){NULL, 0, NULL, 0, true};  // NOLINT(readability/braces)
   }
 
@@ -2248,7 +2399,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
       {.msg = {{0x12A, 2, 16, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
     };
     const bool hands_off_clear = hyundai_canfd_stock_hands_off_clear_enabled();
-    if (safety_setup.hyundai_canfd_alt2_buttons) {
+    if (alt2_buttons) {
       if (safety_setup.hyundai_longitudinal && hands_off_clear) {
         ret = BUILD_SAFETY_CFG(hyundai_canfd_angle_alt2_long_hands_off_rx_checks, HYUNDAI_CANFD_ANGLE_STEERING_LONG_TX_MSGS);
       } else if (safety_setup.hyundai_longitudinal) {
@@ -2394,6 +2545,10 @@ static const safety_hooks hyundai_canfd_hooks = {
   .fwd_replace_addr5 = 0x162U,
   .fwd_replace_rx_bus5 = 2U,
   .fwd_replace_host_bus5 = 0U,
+  // KOVA kova_ioniq5mdpslka_1226: the sixth, the car MDPS towards the camera (hyundai_canfd_mdps_fwd_replace), no host frame.
+  // KOVA kova_ioniq5mdpslka_1226: 여섯째 0xEA(버스 0 → 카메라), 호스트 사본 없음
+  .fwd_replace_addr6 = 0xEAU,
+  .fwd_replace_rx_bus6 = 0U,
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,

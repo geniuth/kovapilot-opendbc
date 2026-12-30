@@ -125,9 +125,7 @@ class TestHW45SteerPause(unittest.TestCase):
     self.assertFalse(any(row[0].steeringDisengage for row in rows))
 
   def test_resume_needs_all_three_held(self):
-    # KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13 '4.A'): the torque breaks were 0.5 / -0.5 Nm (resume below 0.5 Nm), now 1.0 / -1.0 Nm
-    # KOVA kova_ilusteer_1222: 깨는 비틀림 ±0.5 Nm → ±1.0 Nm(다시 잡음이 1.0 Nm 밑으로 바뀜)
-    breaks = {"torque_1.0": dict(CLEAR, EPAS3S_torsionBarTorque=1.0), "torque_-1.0": dict(CLEAR, EPAS3S_torsionBarTorque=-1.0),
+    breaks = {"torque_0.5": dict(CLEAR, EPAS3S_torsionBarTorque=0.5), "torque_-0.5": dict(CLEAR, EPAS3S_torsionBarTorque=-0.5),
               "inhibited": dict(CLEAR, EPAS3S_eacStatus=0, EPAS3S_eacErrorCode=3), "active": dict(CLEAR, EPAS3S_eacStatus=2),
               "hands_on_3": dict(CLEAR, EPAS3S_handsOnLevel=3)}
     for name, epas in breaks.items():
@@ -203,7 +201,17 @@ class TestHW45SteerPause(unittest.TestCase):
         step = GEN2_PAUSE_RESUME_ANGLE_ACCEL * 0.02 * 0.02
         for k, delta in enumerate(deltas[:20], start=1):
           self.assertLessEqual(delta, min(step * k, normal) + 1e-6)
-          self.assertGreaterEqual(delta, min(step * k, normal) - 1e-6)
+          # KOVA kova_teslayield_1224: was self.assertGreaterEqual(delta, min(step * k, normal) - 1e-6) (the 300 deg/s^2 growth itself)
+          self.assertGreaterEqual(delta, 0.0)
+        # KOVA kova_teslayield_1224 (장푸님 12/24 21:56:08 글 1585642234206887969 '2.A'): the take back is the driver share going back
+        # (carcontroller Gen2SteerYield): the first frame at the measured angle (0 here), not faster than the old growth (the line above),
+        # no overshoot or sign flip, 95 % of the way within GEN2_YIELD_RETURN_TIME. KOVA kova_teslayield_1224: 되잡기 = 운전자 몫 돌아옴 —
+        # KOVA kova_teslayield_1224: 첫 장 = 잰 각 · 옛 키움보다 안 빠름 · 넘침·부호 뒤집힘 0 · 1.5 s 안 95 %
+        from opendbc.car.tesla.values import GEN2_YIELD_RETURN_TIME
+        sent += [row[4] for row in d.run(round(GEN2_YIELD_RETURN_TIME / 0.01) - len(rows), CLEAR, angle=30.0) if row[2]]
+        self.assertLessEqual(abs(sent[0]), normal + 1e-6)
+        self.assertTrue(all(0.0 <= a <= 30.0 + 1e-6 for a in sent))
+        self.assertGreaterEqual(sent[-1], 0.95 * 30.0)
         # a fresh start without a pause takes the normal limit on the first frame
         d2 = Drive(kph=kph)
         d2.run(10, CLEAR, lat_active=False)

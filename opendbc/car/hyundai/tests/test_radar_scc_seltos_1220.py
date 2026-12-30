@@ -109,7 +109,10 @@ class TestSeltosCarParams(unittest.TestCase):
   def test_premise_and_the_1207_functions(self):
     flags = int(CAR.KIA_SELTOS.config.flags)
     self.assertFalse(flags & (HyundaiFlags.CAMERA_SCC | HyundaiFlags.UNSUPPORTED_LONGITUDINAL | HyundaiFlags.LEGACY | HyundaiFlags.CANFD))
-    self.assertEqual(BOUND_CARS, {SELTOS})
+    # KOVA kova_palimoved_1228 (janpoo 12/28 15:15:10 '차량을 한정짓지마', 17:16:40 'A'): the Seltos is one of the bound cars of the
+    # structure rule now (test_hyundai_scc_moved_any_1228 holds the list). was: BOUND_CARS == {SELTOS}
+    # KOVA: 셀토스 = 구조 규칙 차 중 하나
+    self.assertIn(SELTOS, BOUND_CARS)
     for fp_name in FINGERPRINTS:
       base = seltos(fp_name, False)
       with self.subTest(fp=fp_name):
@@ -183,7 +186,9 @@ class TestVehicleBinding(unittest.TestCase):
       with self.subTest(candidate=candidate, vin=vin):
         self.assertFalse(MOVED.of_vehicle(candidate, vin))
     self.assertFalse(RadarSccKept(SELTOS, "", True).of_vehicle(SELTOS, ""))
-    self.assertFalse(RadarSccKept(SELTOS, VIN_UNKNOWN, True).of_vehicle(SELTOS, VIN_UNKNOWN))
+    # KOVA kova_seltosfw_1224 (janpoo 12/24 20:48:22 'C안으로해'): the second value is this start's ECU answer table now; two equal
+    # values are the same vehicle (no 'unknown VIN' here any more; no answers is None / empty). was: assertFalse
+    self.assertTrue(RadarSccKept(SELTOS, VIN_UNKNOWN, True).of_vehicle(SELTOS, VIN_UNKNOWN))
     self.assertFalse(RadarSccKept("KIA_SORENTO", VIN_A, True).of_vehicle("KIA_SORENTO", VIN_A))  # only the bound cars
     self.assertFalse(known_vin(VIN_UNKNOWN) or known_vin("") or known_vin(None) or known_vin("KNAZZZZZZZZ00000I"))
     # kept_for_start: the 12/07 values go on as they were
@@ -199,10 +204,13 @@ class TestVehicleBinding(unittest.TestCase):
       self.assertFalse(plain.openpilotLongitudinalControl or plain.flags & HyundaiFlags.CAMERA_SCC)
       moved = run_get_car(SELTOS, VIN_A, fp, alpha_long, kova_radar_scc_moved=MOVED)
       stock = run_get_car(SELTOS, VIN_A, fp, alpha_long, kova_radar_scc_moved=STOCK)
-      self.assertTrue(moved.flags & HyundaiFlags.CAMERA_SCC)
-      self.assertEqual([c.safetyParam & (LONG | CAM) for c in moved.safetyConfigs], [CAM | (LONG if alpha_long else 0)])
-      self.assertEqual([c.safetyParam & (LONG | CAM) for c in stock.safetyConfigs], [LONG if alpha_long else 0])
-      self.assertEqual((moved.openpilotLongitudinalControl, stock.openpilotLongitudinalControl), (alpha_long, alpha_long))
+      # KOVA kova_seltosfw_1224 (janpoo 12/24 20:48:22 'C안으로해'): the same VIN is no longer the same vehicle; these starts have no
+      # ECU answers (run_get_car: carFw []), an unknown table: both rest (the moved one without rx_clean, so no receive hint).
+      # was: CAMERA_SCC / CAM|LONG / LONG / (alpha_long, alpha_long)
+      self.assertFalse(moved.flags & HyundaiFlags.CAMERA_SCC)
+      self.assertEqual([c.safetyParam & (LONG | CAM) for c in moved.safetyConfigs], [0])
+      self.assertEqual([c.safetyParam & (LONG | CAM) for c in stock.safetyConfigs], [0])
+      self.assertEqual((moved.openpilotLongitudinalControl, stock.openpilotLongitudinalControl), (False, False))
       for vin in (VIN_B, VIN_UNKNOWN):
         for kept in (MOVED, STOCK, True, RadarSccKept(SELTOS, "", True), RadarSccKept("KIA_SORENTO", vin, True)):
           with self.subTest(alpha_long=alpha_long, vin=vin, kept=kept):

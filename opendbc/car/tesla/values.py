@@ -232,24 +232,69 @@ GEN2_SWC_PAGE1_TIMEOUT_NS = 500_000_000
 # angle rate growing by GEN2_PAUSE_RESUME_ANGLE_ACCEL until the normal limits. The EPS reads EAC_INHIBITED while the driver
 # holds the wheel (it is back 0.06-0.53 s after hands-on < 3 on this car, RESULT 2-2): during the pause and up to
 # GEN2_PAUSE_FAULT_GRACE after the last override frame that is not a steering fault (no alert), later it is again.
-# KOVA kova_teslasoftovimpl_1211: 핸들 세게 잡음 = 조향만 쉼 — 손 감지 < 3 ∧ EAC_AVAILABLE ∧ 비틀림 < 1.0 Nm 이 0.5 s 이어지면
+# KOVA kova_teslasoftovimpl_1211: 핸들 세게 잡음 = 조향만 쉼 — 손 감지 < 3 ∧ EAC_AVAILABLE ∧ 비틀림 < 0.5 Nm 이 1.0 s 이어지면
 # KOVA kova_teslasoftovimpl_1211: 다시 잡음(판다는 그 첫 장에 이미 풂). 되돌릴 땐 지금 각에서 각속도를 300 °/s² 로 키워 감(보통 한계까지).
 # KOVA kova_teslasoftovimpl_1211: 잡는 동안 EPS 는 EAC_INHIBITED → 쉼 중·마지막 세게 잡은 장 뒤 1.0 s 까지는 조향 고장 아님(알림 0), 그 뒤엔 고장.
-# KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13, 1584869917650456627 '2.A 3.A 4.A'): the resume torque and time were 0.5 Nm and
-# 1.0 s; a hand resting on the wheel (0.5-1.3 Nm in the 12/22 Model Y L log) kept the pause through whole curves. Panda tesla.h ends
-# its pause below the same 1.0 Nm. Below GEN2_LOW_SPEED_PAUSE_SPEED openpilot also pauses first when |torque| >= GEN2_LOW_SPEED_PAUSE_TORQUE
-# holds GEN2_LOW_SPEED_PAUSE_TIME without a break (the EPS let go only at about 3.3 Nm there): the same pause as an override (alert,
-# fault grace, hold, resume), python only - panda always allows NONE. No setting, on every Gen2 car with the pause bit.
-# KOVA kova_ilusteer_1222 (장푸님 12/22 18:47:13 '2.A 3.A 4.A'): 다시 잡음 = 비틀림 1.0 Nm 밑 0.5 s(전엔 0.5 Nm·1.0 s — 손 얹은 힘
-# KOVA kova_ilusteer_1222: 0.5~1.3 Nm 에 커브 내내 쉼), 판다도 1.0 Nm 밑 · 시속 30 km 밑에서 비틀림 2.0 Nm 이상이 0.2 s 이어지면 콤마가 먼저
-# KOVA kova_ilusteer_1222: 쉼(EPS 는 약 3.3 Nm 에서야 놓음) = 세게 잡음과 같은 쉼(알림·고장 유예·붙듦·되잡기), 파이썬만(NONE 은 판다가 늘 허락) · 설정 없이 늘.
-GEN2_PAUSE_RESUME_TORQUE = 1.0  # Nm (KOVA kova_ilusteer_1222: 0.5 -> 1.0)
-GEN2_PAUSE_RESUME_TIME = 0.5  # s (KOVA kova_ilusteer_1222: 1.0 -> 0.5)
+GEN2_PAUSE_RESUME_TORQUE = 0.5  # Nm
+GEN2_PAUSE_RESUME_TIME = 1.0  # s
 GEN2_PAUSE_RESUME_ANGLE_ACCEL = 300.0  # deg/s^2
 GEN2_PAUSE_FAULT_GRACE = 1.0  # s
-GEN2_LOW_SPEED_PAUSE_SPEED = 30.0 / 3.6  # m/s, 30 km/h (KOVA kova_ilusteer_1222, carState.vEgo below this)
-GEN2_LOW_SPEED_PAUSE_TORQUE = 2.0  # Nm (KOVA kova_ilusteer_1222)
-GEN2_LOW_SPEED_PAUSE_TIME = 0.2  # s (KOVA kova_ilusteer_1222)
+
+# KOVA kova_teslayield_1224 (장푸님 12/24 20:30:40 글 1585620724679184606 '툭 넘어가', 20:36:44 글 1585622252810928149 'A 해서
+# 시험해보고 알려줘', 21:56:08 글 1585642234206887969 '1. A1 2.A'): handing the wheel over on the Gen2 layout with GEN2_STEER_PAUSE
+# (carcontroller Gen2SteerYield). This EPS lets go by itself at the hands-on level 3, from about 2.4 Nm (12/24 logs: level 3 p10
+# 2.39-2.51 Nm), well before the 5 Nm above, and it hardly gives (0.08-0.39 deg/Nm), so a push builds up and the wheel jumps at the
+# release. Above GEN2_YIELD_START_TORQUE (filtered over GEN2_YIELD_TORQUE_TC) the request follows the driver by GEN2_YIELD_GAIN deg/s per
+# Nm (2.1 Nm: 20 deg/s; the angle limits cut it above about 85 km/h: 100 km/h 15.6, 120 km/h 12.3 deg/s), faded in between
+# GEN2_YIELD_SPEED_BP (m/s; below it no
+# follow: the hands-on torque there reaches the level 3 torque, A1). Below the start torque the driver share goes back within
+# GEN2_YIELD_RETURN_TIME (95 % with the hands off, every speed, where the limits let it); after a pause or hold steering starts at the
+# measured angle and goes back the same way (its rate not above the GEN2_PAUSE_RESUME_ANGLE_ACCEL take back). GEN2_YIELD_RETURN_MIN_RATE
+# is added to the return so the share ends at 0 (then the request is the model angle again: the same bytes as before).
+# KOVA kova_teslayield_1224: Gen2+쉼 비트 핸들 넘겨주기 — 이 EPS 는 손 감지 3(2.4 Nm 쯤, 12/24 기록 p10 2.39~2.51)에서 스스로 놓고 거의 안 휨
+# KOVA kova_teslayield_1224: (0.08~0.39 °/Nm) → 힘이 쌓였다가 툭. 0.1 s 거른 손 힘이 1.3 Nm 를 넘으면 넘은 1 Nm 당 초당 25° 로 운전자 쪽으로
+# KOVA kova_teslayield_1224: 따라감(2.1 Nm 에서 초당 20°, 시속 85 km 넘으면 각 한계가 자름 — 100 km/h 초당 15.6°·120 km/h 12.3°) ·
+# KOVA kova_teslayield_1224: 시속 50→60 km 사이 이어서 켜짐(그 밑 0, A1) ·
+# KOVA kova_teslayield_1224: 1.3 Nm 밑이면 1.5 s 에 95 % 돌아옴(모든 시속, 한계가 허락하는 만큼) · 쉼·붙듦 뒤엔 잰 각에서 같은 꼴로(옛 300 °/s²
+# KOVA kova_teslayield_1224: 되잡기보다 안 빠르게) · 돌아옴에 초당 0.5° 를 더해 몫이 0 에 닿음(그 뒤 요청 = 모델 각, 바이트 같음).
+GEN2_YIELD_START_TORQUE = 1.3  # Nm
+GEN2_YIELD_GAIN = 25.0  # deg/s per Nm above the start torque
+GEN2_YIELD_TORQUE_TC = 0.1  # s
+GEN2_YIELD_RETURN_TIME = 1.5  # s, 95 % (the return after letting go and the take back after a pause or hold)
+GEN2_YIELD_RETURN_MIN_RATE = 0.5  # deg/s
+GEN2_YIELD_SPEED_BP = (50 / 3.6, 60 / 3.6)  # m/s
+
+# KOVA kova_teslaswayfix_1226 (장푸님 12/26 10:55:37 글 1586200785501421729 '조향 도움 중 운전자 개입이 겹쳐 좌우로 심하게 흔들림',
+# 11:43:48 글 1586212911603392703 'A로 해보자'; 분석 kova_teslasway_1226 RESULT 3·4절): at speed the follow above was too quick and too
+# big for the lateral motion it makes (25 deg/s per Nm at every speed = a lateral jerk of 5.8 m/s^3 at 100 km/h and 8.0 at 130 km/h,
+# always cut by the angle limits): the car swerved, the model steered back 0.5-0.7 s later and the driver took the wheel the other way,
+# 1.5-2.2 s per swing. Now the follow rate is GEN2_YIELD_LAT_JERK of lateral jerk per Nm above the start torque (GEN2_YIELD_GAIN stays as
+# its top: 60 km/h 9.7, 100 km/h 4.3, 130 km/h 3.1 deg/s per Nm) and, while the torque grows it, the driver share is not above
+# GEN2_YIELD_LAT_ACCEL_MAX of lateral accel faded in like the follow (60 km/h 5.8, 100 km/h 2.6, 130 km/h 1.9 deg); a larger share from
+# before (after a pause or hold, or as the speed rises) is not cut, it goes back by the return only. Both with the vehicle model of the
+# angle limits (CarController.VM). Above that the EPS lets go at the hands-on level 3 and 5 Nm as before. Not checked on the car.
+# KOVA kova_teslaswayfix_1226: 고속 따라감을 옆 가속 기준으로 — 1.3 Nm 넘은 1 Nm 당 옆 저크 1 m/s³(시속 60 km 초당 9.7° · 100 km 4.3° ·
+# KOVA kova_teslaswayfix_1226: 130 km 3.1°, 25 는 위 한계로 남김) · 손 힘으로 키울 때만 몫 상한 옆 0.6 m/s²(60 km 5.8° · 100 km 2.6° ·
+# KOVA kova_teslaswayfix_1226: 130 km 1.9°, 50→60 km 이어서) · 전부터 더 큰 몫(쉼·붙듦 뒤·시속이 올라 상한이 준 때)은 안 자르고 되돌림으로만 ·
+# KOVA kova_teslaswayfix_1226: 각 한계와 같은 차 모형 · 그보다 세게 틀면 지금처럼 손 감지 3·5 Nm 에서 놓음 · 차량 미검증.
+GEN2_YIELD_LAT_JERK = 1.0  # m/s^3 per Nm above the start torque
+# KOVA kova_teslaswayfix_1226 (장푸님 12/26 12:29:31 글 1586224418496192594 'A 운전자가 제어할 때 뜻대로 되길 바래'): the cap is 0.6,
+# not 0.5 m/s^2 — with 0.5 the 12/24 closed loop model (test_tesla_hw45_steer_yield_1224 (f), 60 km/h 8 deg push and release) held the
+# driver at 1.6 Nm against 4.85 deg and the release read 0.0613 against 0.0601; with 0.6 (5.81 deg) every scene is within it.
+# KOVA kova_teslaswayfix_1226: 상한 0.5 → 0.6 — 0.5 면 옛 시험 (f) 60 km 8° 장면에서 4.85° 에 막혀 운전자가 1.6 Nm 로 버팀
+# KOVA kova_teslaswayfix_1226: (놓는 순간 0.0613 > 기준 0.0601), 0.6(5.81°) 이면 모든 장면 기준 안.
+GEN2_YIELD_LAT_ACCEL_MAX = 0.6  # m/s^2
+# KOVA kova_teslaswayfix_1226 가 (장푸님 12/26 11:29:17 글 1586209259060863100 '조향 양보에 대한 조건을 섞어보면', 12:09:59 글
+# 1586219501647560766 '응 넣어줘'): taking the wheel back hands it back only. When the filtered torque goes above the start torque against
+# the side last followed (the share's side, remembered after the share is 0 until the torque has been at or below the start torque for
+# GEN2_YIELD_LOCK_QUIET_TIME), the follow locks: no new share either way; while the torque is above the start torque against the share it
+# goes back at the hands-off rate (not slowed by the hand, the take back cap stays) to 0 and not past it; else the return as before. The
+# lock ends after GEN2_YIELD_LOCK_QUIET_TIME with the torque at or below the start torque, a pause, a hold or not steering clear it.
+# Not checked on the car.
+# KOVA kova_teslaswayfix_1226 가: 되잡으면 돌려주기만 — 따라간 쪽 반대로 거른 손 힘 1.3 Nm 넘으면 잠금: 어느 쪽으로도 새로 안 따라감 · 몫
+# KOVA kova_teslaswayfix_1226 가: 반대쪽 1.3 Nm 넘는 동안 손 뗀 때 빠르기로 0 까지만(넘어 반대로 0) · 1.3 Nm 밑 1.0 s 넘게 이어지면 풀림 ·
+# KOVA kova_teslaswayfix_1226 가: 쉼·붙듦·조향 꺼짐이면 지움 · 차량 미검증.
+GEN2_YIELD_LOCK_QUIET_TIME = 1.0  # s
 
 # KOVA kova_adrvonly2_1210 (janpoo 12/10 10:17 '가'·11:08 '추가 칸'·11:20): the platforms' KOVA flags (CarParams.kovaFlags,
 # set by the interface like a platform config's flags). KOVA kova_adrvonly2_1210: 플랫폼마다 붙는 우리 표시(전엔 플랫폼 flags=).

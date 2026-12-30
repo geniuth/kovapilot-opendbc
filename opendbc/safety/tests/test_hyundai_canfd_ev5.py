@@ -4,8 +4,12 @@
 Every angle steering test (limits, engagement, MAIN toggle, pedal resume, always-on lateral) runs again with the EV5 buttons.
 KOVA EV5: 각도 조향 판다 시험 전부를 0x10B 버튼으로 다시 돌림 + 0x10B 만의 확인.
 """
+import os
+import shutil
+import subprocess
 import unittest
 
+from opendbc import INCLUDE_PATH
 from opendbc.car.hyundai.values import HyundaiSafetyFlags
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests import common, test_hyundai_canfd as canfd
@@ -100,9 +104,30 @@ class TestHyundaiCanfdEv5Config(unittest.TestCase):
       return safety.get_controls_allowed()
 
     self.assertTrue(controls_after_set(angle | ALT2))
-    for param in (angle, base, base | ALT2, angle | ALT2 | HyundaiSafetyFlags.CANFD_ALT_BUTTONS,
+    # kovapilot sets the cluster car icons on every angle steering car with the camera 0x162: it is not the EV5 bit
+    self.assertTrue(controls_after_set(angle | ALT2 | HyundaiSafetyFlags.CANFD_CCNC_CAR_ICONS))
+    for param in (angle, base, base | ALT2, angle | HyundaiSafetyFlags.CANFD_ALT_BUTTONS,
+                  angle | HyundaiSafetyFlags.CANFD_CCNC_CAR_ICONS,
+                  angle | ALT2 | HyundaiSafetyFlags.CANFD_ALT_BUTTONS,
                   angle | ALT2 | HyundaiSafetyFlags.CANFD_LKA_STEER_MSG):
       self.assertFalse(controls_after_set(param), int(param))
+
+  def test_every_safety_flag_has_its_own_bit(self):
+    flags = HyundaiSafetyFlags.__members__
+    self.assertEqual(len(flags), len({int(flag) for flag in flags.values()}), "two names for one bit")
+    for name, flag in flags.items():
+      self.assertTrue(0 < flag < 2 ** 16 and int(flag).bit_count() == 1, name)
+
+  @unittest.skipUnless(shutil.which("arm-none-eabi-gcc"), "needs the panda compiler")
+  def test_safety_state_fits_the_panda_mpu_region(self):
+    # panda board/stm32h7/stm32h7x5_flash.ld: both safety copies, the copy pointer and the fault flag in one 2048 B MPU region,
+    # else the firmware does not link and openpilot does not build on the device. The host compiler has other pointer sizes.
+    source = '#include "opendbc/safety/declarations.h"\n' \
+             '_Static_assert((2U * sizeof(SafetyCopy)) + sizeof(SafetyCopy *) + sizeof(bool) <= 2048U, "safety state too large");\n'
+    result = subprocess.run(["arm-none-eabi-gcc", "-mcpu=cortex-m7", "-mthumb", "-mhard-float", "-mfpu=fpv5-d16", "-std=gnu11",
+                             "-fsyntax-only", "-I", os.fspath(INCLUDE_PATH), "-x", "c", "-"],
+                            input=source, capture_output=True, text=True)
+    self.assertEqual(0, result.returncode, result.stderr)
 
 
 if __name__ == "__main__":

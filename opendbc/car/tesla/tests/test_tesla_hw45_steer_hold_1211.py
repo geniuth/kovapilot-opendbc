@@ -102,7 +102,18 @@ class TestHW45SteerHold(unittest.TestCase):
         normal = min(get_max_angle_delta_vm(max(kph / 3.6, 1), VM, CarControllerParams), CarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE)
         step = GEN2_PAUSE_RESUME_ANGLE_ACCEL * 0.02 * 0.02
         for k, delta in enumerate(deltas[:20], start=1):  # the slow start of the pause rule
-          self.assertAlmostEqual(delta, min(step * k, normal), places=6)
+          # KOVA kova_teslayield_1224: was self.assertAlmostEqual(delta, min(step * k, normal), places=6) (the 300 deg/s^2 growth itself)
+          self.assertLessEqual(delta, min(step * k, normal) + 1e-6)
+          self.assertGreaterEqual(delta, 0.0)
+        # KOVA kova_teslayield_1224 (장푸님 12/24 21:56:08 글 1585642234206887969 '2.A'): the take back is the driver share going back
+        # (carcontroller Gen2SteerYield): the first frame at the measured angle (0 here), not faster than the old growth (the line above),
+        # no overshoot or sign flip, 95 % of the way within GEN2_YIELD_RETURN_TIME. KOVA kova_teslayield_1224: 되잡기 = 운전자 몫 돌아옴 —
+        # KOVA kova_teslayield_1224: 첫 장 = 잰 각 · 옛 키움보다 안 빠름 · 넘침·부호 뒤집힘 0 · 1.5 s 안 95 %
+        from opendbc.car.tesla.values import GEN2_YIELD_RETURN_TIME
+        sent += [row[4] for row in d.run(round(GEN2_YIELD_RETURN_TIME / 0.01) - len(rows), CLEAR, angle=30.0) if row[2]]
+        self.assertLessEqual(abs(sent[0]), normal + 1e-6)
+        self.assertTrue(all(0.0 <= a <= 30.0 + 1e-6 for a in sent))
+        self.assertGreaterEqual(sent[-1], 0.95 * 30.0)
 
   def test_hold_end_before_the_pause_rule_waits_for_it(self):
     d = HoldDrive()
@@ -231,14 +242,12 @@ class TestHW45SteerHoldCarControllerAndPanda(unittest.TestCase):
     def types(first, last):
       return {t for f, t in self.sent_types if first <= f <= last}
     # frames (card updates, 100 Hz): steering 26-65, override with the hold 66-95, the hold with the hands off 96-395 (the pause
-    # itself ends at 145) -> steering at once from 396; override 496-515, the hold to 545, the pause until 564 -> steering from 565
-    # KOVA kova_ilusteer_1222 (janpoo 12/22 18:47:13 '4.A'): the pause was 1.0 s = 100 clear updates (195 / 614-615), now 0.5 s = 50
-    # KOVA kova_ilusteer_1222: 쉼 풀림 100 → 50 갱신(195·614 → 145·564)
+    # itself ends at 195) -> steering at once from 396; override 496-515, the hold to 545, the pause until 614 -> steering from 615
     self.assertEqual(types(40, 65), {1})
     self.assertEqual(types(66, 395), {0})
     self.assertEqual(types(397, 495), {1})
-    self.assertEqual(types(496, 564), {0})
-    self.assertEqual(types(567, 665), {1})
+    self.assertEqual(types(496, 614), {0})
+    self.assertEqual(types(617, 665), {1})
 
 
 if __name__ == "__main__":

@@ -54,6 +54,7 @@ from opendbc.car.hyundai.values import Buttons, HyundaiFlags
 from opendbc.car.hyundai.values import HyundaiKovaFlags
 from opendbc.car.kova_flags import kova_flags
 from opendbc.car.kova_auto_cruise_speed import DEFAULT_KPH, no_lead_start_allowed  # KOVA kova_lowspeedlead_1220
+from opendbc.car.kova_auto_cruise_speed import lead_counts  # KOVA kova_minspeed_1227
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 GAS_RELEASE_S = 0.4         # SET or MAIN only this long after the accelerator release (panda allows 0.5 s)
@@ -90,6 +91,8 @@ class StockAutoCruise:
   def __init__(self):
     self.allowed = True        # the host clears it at once when the setting is turned off
     self.no_lead_min_kph = DEFAULT_KPH  # KOVA kova_lowspeedlead_1220: the setting '앞차 없이 켜는 속도', the host sets it like allowed
+    # KOVA kova_minspeed_1227: the setting '앞차 있어도 최저 속도 지킴' (False off = as before), the host sets it like allowed
+    self.min_speed_lead = False
     self.press = ButtonPress()
     self.gas_prev = False
     self.gas_release_frame = None
@@ -204,7 +207,9 @@ class StockAutoCruise:
       return None
     # KOVA kova_lowspeedlead_1220 (janpoo 12/20 17:26:50 '승인'): was 'above MIN_SPEED_KPH or a lead'; a lead or at or above the setting
     # KOVA: 시속 10 문턱 → 설정(기본 25), 밑은 앞차 볼 때만(0 이면 무관)
-    moving = no_lead_start_allowed(out.vEgo * 3.6, bool(CC.hudControl.leadVisible), self.no_lead_min_kph)
+    # KOVA kova_minspeed_1227: the lead through lead_counts ('앞차 있어도 최저 속도 지킴' on = no lead). KOVA: 지킴 켬이면 앞차 0
+    moving = no_lead_start_allowed(out.vEgo * 3.6, lead_counts(bool(CC.hudControl.leadVisible), self.min_speed_lead),
+                                   self.no_lead_min_kph)
     if not moving or abs(out.steeringAngleDeg) >= MAX_STEERING_ANGLE_DEG or out.leftBlinker or out.rightBlinker:
       return None
 
