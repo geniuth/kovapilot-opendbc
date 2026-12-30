@@ -4,8 +4,11 @@
   in place of 0x1CF; an EV5 whose messages do not match is dashcam only (as the EV9)
 - recognized by its platform code (camera and radar both OV or OV1), as no EV5 firmware text has been seen
 - no other car is changed: 0x10B is taken on the EV5 only
-No EV5 has been driven with this code: the CAN fingerprints are synthetic, the button layout is from carrot's EV5 logs.
-KOVA EV5: 합성 지문 시험. 버튼 배치는 carrot 의 EV5 기록에서 나온 값. 실차 확인 전.
+- CAN stays valid with what a real EV5 sends (TestEv5CanValid): the first install on an EV5 (2026-12-30) showed "Unknown Vehicle
+  Variant", as doors, seatbelt and lamps come in other messages and the 0x35 and 0x2E0 counters go up by two
+No EV5 has been driven with this code: the CAN fingerprints are synthetic, the button layout is from carrot's EV5 logs, the other
+messages and counters from sunnypilot/opendbc pull 598 (2027 EV5 without HDA II).
+KOVA EV5: 합성 지문 시험. 버튼 배치는 carrot 의 EV5 기록, 나머지 메시지·카운터는 sunnypilot EV5 PR 에서 나온 값. 실차 확인 전.
 """
 import copy
 import unittest
@@ -69,6 +72,11 @@ class TestEv5Recognition(unittest.TestCase):
     for car_fw in (fw(RADAR % b"OV__"), fw(camera=CAMERA % b"OV1"), fw(RADAR % b"OV__", CAMERA % b"MV "),
                    fw(RADAR % b"MV__", CAMERA % b"OV1"), fw(RADAR % b"OV1c", CAMERA % b"OV1c"), []):
       self.assertEqual(match_fw_to_car(car_fw, "", log=False), (True, set()))
+
+  def test_firmware_of_a_real_ev5(self):
+    # sunnypilot/opendbc pull 598: 2027 EV5, Canada
+    car_fw = fw(b'\xf1\x00OV__ RDR -----      1.00 1.01 99110-X9000         ', b'\xf1\x00OV1 MFC  AT CAN LHD 1.00 1.04 99211-X9000 251119')
+    self.assertEqual(match_fw_to_car(car_fw, "", log=False), (False, {str(EV5)}))
 
   def test_no_known_car_has_the_code(self):
     for car, ecus in ALL_FW_VERSIONS.items():
@@ -178,6 +186,132 @@ class TestEv5CarState(unittest.TestCase):
         msg = car.packer.make_can_msg("BLINKERS", CanBus(car.CP).ECAN, {signal: 1})
         CS = car.CI.update([(i * STEP_NS, [CanData(*msg)])])
       self.assertEqual((CS.leftBlinker, CS.rightBlinker), expected)
+
+
+class Traffic:
+  """Every message the EV5 CarState needs, at its rate. ev5_body: doors, seatbelt and lamps in the EV5 messages, counters of 0x35 and
+  0x2E0 up by two (the 2027 EV5 of the sunnypilot port); else as every other CAN-FD car and without 0x2E0."""
+  BY_TWO = ("ACCELERATOR", "MANUAL_SPEED_LIMIT_ASSIST", "CRUISE_BUTTONS_ALT2")
+
+  def __init__(self, ev5_body=True, alpha_long=True):
+    self.CP = get_params(EV5, ev5_fingerprint(), alpha_long)
+    self.CI = CarInterface(self.CP)
+    self.packer = CANPacker(DBC[EV5][Bus.pt])
+    CAN = CanBus(self.CP)
+    self.counters = {}
+    self.step = 0
+    self.by_two = ev5_body
+    body = {"DOORS_ALT": 20, "SEATBELTS_ALT": 20, "BLINKERS_ALT": 20, "MANUAL_SPEED_LIMIT_ASSIST": 10} if ev5_body else \
+           {"DOORS_SEATBELTS": 20, "BLINKERS": 20}
+    self.rates = {(name, CAN.ECAN): every for name, every in {
+      "ACCELERATOR": 2, "TCS": 2, "WHEEL_SPEEDS": 1, "STEERING_SENSORS": 1, "MDPS": 1, "CRUISE_BUTTONS_ALT": 2, "CRUISE_BUTTONS_ALT2": 4,
+      **body}.items()} | {(name, CAN.CAM): every for name, every in {"LFA_ALT": 1, "SCC_CONTROL": 2, "LFA": 1}.items()}
+    self.values = {"ACCELERATOR": {"GEAR": 5}, "SEATBELTS_ALT": {"DRIVER_SEATBELT": 1}, "DOORS_SEATBELTS": {"DRIVER_SEATBELT": 1}}
+
+  def run(self, seconds, without=()):
+    for _ in range(round(seconds * 100)):
+      msgs = []
+      for (name, bus), every in self.rates.items():
+        if self.step % every == 0 and name not in without:
+          values = dict(self.values.get(name, {}))
+          if name in self.BY_TWO and self.by_two:
+            values["COUNTER"] = self.counters[name] = (self.counters.get(name, -1) + 2) % 256
+          msgs.append(CanData(*self.packer.make_can_msg(name, bus, values)))
+      CS = self.CI.update([(self.step * STEP_NS, msgs)])
+      self.step += 1
+    return CS
+
+
+class TestEv5CanValid(unittest.TestCase):
+  """canValid false is the "Unknown Vehicle Variant" alert (selfdrived canError)."""
+  def test_can_is_valid(self):
+    for ev5_body in (True, False):
+      for alpha_long in (True, False):
+        with self.subTest(ev5_body=ev5_body, alpha_long=alpha_long):
+          car = Traffic(ev5_body, alpha_long)
+          CS = car.run(3)
+          self.assertTrue(CS.canValid)
+          self.assertFalse(CS.canTimeout)
+          self.assertEqual((CS.doorOpen, CS.seatbeltUnlatched, CS.leftBlinker, CS.rightBlinker, CS.gasPressed),
+                           (False, False, False, False, False))
+          self.assertEqual(CS.gearShifter, structs.CarState.GearShifter.drive)
+
+  def test_body_signals(self):
+    for ev5_body, door, belt, lamps in ((True, "DOORS_ALT", "SEATBELTS_ALT", "BLINKERS_ALT"),
+                                        (False, "DOORS_SEATBELTS", "DOORS_SEATBELTS", "BLINKERS")):
+      with self.subTest(ev5_body=ev5_body):
+        for name, signals, field in ((door, {"DRIVER_DOOR": 1, "DRIVER_SEATBELT": 1}, "doorOpen"), (belt, {"DRIVER_SEATBELT": 0}, "seatbeltUnlatched"),
+                                     (lamps, {"LEFT_LAMP": 1}, "leftBlinker"), (lamps, {"RIGHT_LAMP": 1}, "rightBlinker"),
+                                     ("ACCELERATOR", {"GEAR": 5, "ACCELERATOR_PEDAL": 40}, "gasPressed")):
+          car = Traffic(ev5_body)
+          fields = ("doorOpen", "seatbeltUnlatched", "leftBlinker", "rightBlinker", "gasPressed")
+          self.assertEqual([f for f in fields if getattr(car.run(1), f)], [])
+          known = set(car.packer.dbc.name_to_msg[name].sigs)
+          car.values[name] = {signal: value for signal, value in signals.items() if signal in known}
+          CS = car.run(1)
+          self.assertEqual([f for f in fields if getattr(CS, f)], [field])
+          self.assertTrue(CS.canValid)
+
+  def test_carrot_lamps(self):
+    for signal, expected in (("LEFT_LAMP", (True, False)), ("LEFT_LAMP_ALT", (True, False)),
+                             ("RIGHT_LAMP", (False, True)), ("RIGHT_LAMP_ALT", (False, True))):
+      car = Traffic(ev5_body=False)
+      ecan = CanBus(car.CP).ECAN
+      car.rates[("BLINKERS_ALT2", ecan)] = car.rates.pop(("BLINKERS", ecan))
+      CS = car.run(1)
+      self.assertEqual((CS.canValid, CS.leftBlinker, CS.rightBlinker), (True, False, False))
+      car.values["BLINKERS_ALT2"] = {signal: 1}
+      CS = car.run(1)
+      self.assertEqual((CS.canValid, CS.leftBlinker, CS.rightBlinker), (True, *expected), signal)
+
+  def test_needs_only_what_carrot_checks_on_an_hda2_ev5(self):
+    # carrot runs on EV5s with HDA II. It checks these with their counter (abbe9fa5 carstate.py: read through cp.vl, or added with the
+    # default counter check), the no_counter ones without, and takes a missing 0x2E0, 0x411 or 0x413 as fine. So nothing else may make
+    # CAN invalid before a door, belt or lamp message has arrived.
+    CP = get_params(EV5, ev5_fingerprint(), True)
+    CI = CarInterface(CP)
+    CI.update([(0, [])])
+    needed = {(bus, state.name): state.ignore_counter for bus, parser in CI.can_parsers.items()
+              for state in parser.message_states.values() if not state.ignore_alive}
+    counter = {(Bus.pt, name) for name in ("TCS", "WHEEL_SPEEDS", "STEERING_SENSORS", "MDPS", "CRUISE_BUTTONS_ALT")} | \
+              {(Bus.cam, name) for name in ("LFA_ALT", "SCC_CONTROL")}
+    no_counter = {(Bus.pt, name) for name in ("ACCELERATOR", "CRUISE_BUTTONS_ALT2")}
+    self.assertEqual({key for key, ignored in needed.items() if not ignored}, counter)
+    self.assertEqual({key for key, ignored in needed.items() if ignored}, no_counter)
+
+  def test_manual_speed_limit_assist(self):
+    car = Traffic()
+    self.assertFalse(car.run(1).cruiseState.nonAdaptive)
+    car.values["MANUAL_SPEED_LIMIT_ASSIST"] = {"MSLA_ENABLED": 1}
+    self.assertTrue(car.run(1).cruiseState.nonAdaptive)
+
+  def test_lost_messages_are_still_a_can_error(self):
+    # after the parser has learned the rate (1 s) ten missed frames are an error; the 0x10B rate is given as 1 Hz: 10 s
+    for ev5_body in (True, False):
+      for name in [name for name, _ in Traffic(ev5_body).rates if name not in ("LFA", "MANUAL_SPEED_LIMIT_ASSIST")]:
+        with self.subTest(name, ev5_body=ev5_body):
+          car = Traffic(ev5_body)
+          self.assertTrue(car.run(1.5).canValid)
+          self.assertFalse(car.run(11 if name == "CRUISE_BUTTONS_ALT2" else 2.5, without=(name,)).canValid)
+
+  def test_never_seen_messages(self):
+    for name in ("ACCELERATOR", "TCS", "WHEEL_SPEEDS", "MDPS", "CRUISE_BUTTONS_ALT", "LFA_ALT", "SCC_CONTROL"):
+      with self.subTest(name):
+        self.assertFalse(Traffic().run(0.5, without=(name,)).canValid)
+
+  def test_no_belt_message_reads_as_unlatched(self):
+    CS = Traffic().run(3, without=("SEATBELTS_ALT",))
+    self.assertTrue(CS.seatbeltUnlatched)
+
+  def test_other_cars_keep_their_messages(self):
+    CP = get_params(CAR.HYUNDAI_IONIQ_9, ev5_fingerprint(std_buttons=True, alt2_buttons=False), True)
+    CI = CarInterface(CP)
+    CI.update([(0, [])])
+    states = CI.can_parsers[Bus.pt].message_states
+    for name in ("DOORS_SEATBELTS", "BLINKERS", "MANUAL_SPEED_LIMIT_ASSIST", "ACCELERATOR"):
+      state = states[CI.can_parsers[Bus.pt].dbc.name_to_msg[name].address]
+      self.assertFalse(state.ignore_alive or state.ignore_counter, name)
+    self.assertFalse(states.keys() & {0x35C, 0x3E0, 0x3E1, 0x3E3})
 
 
 if __name__ == "__main__":

@@ -21,6 +21,39 @@ MAIN = 8
 
 
 class Ev5ButtonsBase:
+  """The buttons in 0x10B and, as an EV5 drive showed (sunnypilot/opendbc pull 598), an ACCELERATOR counter that goes up by two."""
+  accel_counter = -1
+
+  def _pedal_frame(self, values=None, step=2):
+    self.accel_counter = (self.accel_counter + step) % 256
+    return self.packer.make_can_msg_safety("ACCELERATOR", self.PT_BUS, {**(values or {}), "COUNTER": self.accel_counter})
+
+  def _user_gas_msg(self, gas):
+    return self._pedal_frame({"ACCELERATOR_PEDAL": gas})
+
+  def _rx_check_msg(self, addr, bus, values=None):
+    if addr == 0x35:
+      return self._pedal_frame(values)
+    return super()._rx_check_msg(addr, bus, values)
+
+  def test_accelerator_counter(self):
+    # up by two (EV5) or by one (every other car; not known for the EV5 with HDA II) is valid, a counter that stands still is not
+    for step, valid in ((2, True), (1, True), (0, False)):
+      with self.subTest(step=step):
+        self._reset_safety_hooks()
+        results = [self._rx(self._pedal_frame(step=step)) for _ in range(600)]
+        self.assertEqual([valid] * 590, results[10:])
+        if valid:
+          self.assertTrue(all(results))
+
+  def test_accelerator_checksum(self):
+    dat = bytes(self._pedal_frame()[0].data)[:32]
+    self.assertTrue(self._rx(libsafety_py.make_CANPacket(0x35, self.PT_BUS, dat)))
+    for index in range(32):
+      bad = bytearray(dat)
+      bad[index] ^= 1
+      self.assertFalse(self._rx(libsafety_py.make_CANPacket(0x35, self.PT_BUS, bytes(bad))), index)
+
   def _button_msg(self, buttons, main_button=0, bus=None, lfa_button=0):
     return self.packer.make_can_msg_safety("CRUISE_BUTTONS_ALT2", self.PT_BUS if bus is None else bus, {
       "CRUISE_BUTTONS": MAIN if main_button else buttons,

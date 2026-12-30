@@ -682,6 +682,10 @@ BO_ 837 ADRV_0x345: 8 ADRV
  SG_ COUNTER : 16|8@1+ (1,0) [0|255] "" XXX
  SG_ SET_ME_15 : 24|8@1+ (1,0) [0|255] "" XXX
 
+BO_ 860 BLINKERS_ALT: 24 XXX
+ SG_ LEFT_LAMP : 94|1@1+ (1,0) [0|1] "" XXX
+ SG_ RIGHT_LAMP : 96|1@1+ (1,0) [0|1] "" XXX
+
 BO_ 866 CAM_0x362: 32 CAMERA
  SG_ CHECKSUM : 0|16@1+ (1,0) [0|65535] "" XXX
  SG_ COUNTER : 16|8@1+ (1,0) [0|255] "" XXX
@@ -730,6 +734,18 @@ BO_ 961 BLINKER_STALKS: 8 XXX
  SG_ HIGHBEAM_BACKWARD : 26|1@0+ (1,0) [0|1] "" XXX
  SG_ LEFT_BLINKER : 30|1@0+ (1,0) [0|1] "" XXX
  SG_ RIGHT_BLINKER : 32|1@0+ (1,0) [0|1] "" XXX
+
+BO_ 992 SEATBELTS_ALT: 24 XXX
+ SG_ DRIVER_SEATBELT : 24|1@1+ (1,0) [0|1] "" XXX
+
+BO_ 993 DOORS_ALT: 24 XXX
+ SG_ DRIVER_DOOR : 70|1@1+ (1,0) [0|1] "" XXX
+
+BO_ 995 BLINKERS_ALT2: 16 XXX
+ SG_ LEFT_LAMP_ALT : 89|1@0+ (1,0) [0|1] "" XXX
+ SG_ LEFT_LAMP : 90|1@0+ (1,0) [0|1] "" XXX
+ SG_ RIGHT_LAMP_ALT : 91|1@0+ (1,0) [0|1] "" XXX
+ SG_ RIGHT_LAMP : 92|1@0+ (1,0) [0|1] "" XXX
 
 BO_ 1041 DOORS_SEATBELTS: 8 XXX
  SG_ CHECKSUM_MAYBE : 7|8@0+ (1,0) [0|65535] "" XXX
@@ -997,11 +1013,15 @@ CM_ SG_ 698 IFSref_VehDst8Val "IFSref_VehicleDistance8Value";
 CM_ SG_ 698 IFSref_VehDst9Val "IFSref_VehicleDistance9Value";
 CM_ SG_ 698 IFSref_VehDst10Val "IFSref_VehicleDistance10Value";
 CM_ SG_ 736 MAX_SPEED "Display units. Restricts car from driving above this speed unless accelerator pedal is depressed beyond pressure point";
+CM_ BO_ 860 "Turn signal lamps on the Kia EV5, in place of BLINKERS (1043). Seen on a 2027 EV5 without HDA II (sunnypilot/opendbc pull 598)";
 CM_ BO_ 866 "Contains signals with detailed lane line information. Used by ADAS ECU on HDA 2 vehicles to operate LFA. Used on cars that use message 272.";
 CM_ SG_ 866 LEFT_LANE_LINE "Left lane line confidence";
 CM_ SG_ 866 RIGHT_LANE_LINE "Right lane line confidence";
 CM_ SG_ 961 COUNTER_ALT "only increments on change";
 CM_ SG_ 1041 COUNTER_ALT "only increments on change";
+CM_ BO_ 992 "Driver seatbelt on the Kia EV5, in place of DOORS_SEATBELTS (1041). Same source as message 860";
+CM_ BO_ 993 "Driver door on the Kia EV5, in place of DOORS_SEATBELTS (1041). Same source as message 860";
+CM_ BO_ 995 "Turn signal lamps carrot reads on cars without BLINKERS (1043), reported on the Kia EV4";
 CM_ BO_ 1043 "Lamp signals do not seem universal on cars that use LKAS_ALT, but stalk signals do.";
 CM_ SG_ 1043 COUNTER_ALT "only increments on change";
 CM_ SG_ 1043 USE_ALT_LAMP "likely 1 on cars that use alt lamp signals";

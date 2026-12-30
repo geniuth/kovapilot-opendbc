@@ -30,6 +30,9 @@
   {.msg = {{0x35, (pt_bus), 32, 100U, .max_counter = 0xffU, .ignore_quality_flag = true},                  \
            {0x100, (pt_bus), 32, 100U, .max_counter = 0xffU, .ignore_quality_flag = true},                 \
            {0x105, (pt_bus), 32, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}}},               \
+  HYUNDAI_CANFD_CHASSIS_RX_CHECKS(pt_bus)
+
+#define HYUNDAI_CANFD_CHASSIS_RX_CHECKS(pt_bus)                                                                            \
   {.msg = {{0x175, (pt_bus), 24, 50U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{0xa0, (pt_bus), 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{0xea, (pt_bus), 24, 100U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
@@ -43,8 +46,10 @@
   {.msg = {{0x1aa, (pt_bus), 16, 50U, .ignore_checksum = true, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
 // KOVA EV5: steering wheel buttons in 0x10B (about 25 Hz, the counter goes up by two): the checksum is checked
+// KOVA EV5: the ACCELERATOR (0x35) counter goes up by two as well (50 Hz), so its upper 7 bits are counted (get_counter)
 #define HYUNDAI_CANFD_ALT2_BUTTONS_RX_CHECKS(pt_bus)                                                                        \
-  HYUNDAI_CANFD_COMMON_RX_CHECKS(pt_bus)                                                                                    \
+  {.msg = {{0x35, (pt_bus), 32, 50U, .max_counter = 0x7fU, .ignore_quality_flag = true}, { 0 }, { 0 }}},                    \
+  HYUNDAI_CANFD_CHASSIS_RX_CHECKS(pt_bus)                                                                                   \
   {.msg = {{0x10b, (pt_bus), 16, 25U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},                 \
 
 // SCC_CONTROL (from ADAS unit or camera)
@@ -102,6 +107,11 @@ static uint8_t hyundai_canfd_get_counter(const CANPacket_t *msg) {
   uint8_t ret = 0;
   if (GET_LEN(msg) == 8U) {
     ret = msg->data[1] >> 4;
+  } else if ((msg->addr == 0x35U) && hyundai_canfd_alt2_buttons()) {
+    // KOVA EV5: this counter goes up by two (bit 0 stays the same). Its upper 7 bits go up by one. A counter that goes up by one
+    // passes too: every second frame is right, so wrong_counters stays low. A counter that stands still fails.
+    // KOVA EV5: 0x35 카운터가 2씩 올라가 위 7비트로 셈. 1씩 올라가는 차도 통과, 멈춘 카운터는 거름.
+    ret = msg->data[2] >> 1;
   } else {
     ret = msg->data[2];
   }

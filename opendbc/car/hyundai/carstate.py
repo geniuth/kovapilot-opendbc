@@ -55,6 +55,14 @@ CLUSTER_SPEED_MAX_DIFF_KPH = 7.
 CLUSTER_SPEED_MAX_DIFF_RATIO = 0.1
 STANDSTILL_THRESHOLD = 12 * 0.03125
 
+# KOVA EV5: the messages an EV5 drive showed to differ from the other CAN-FD cars (sunnypilot/opendbc pull 598, 2027 EV5 without
+# HDA II). Doors, seatbelt and lamps: the first name is that EV5's, then the ones carrot reads (it runs on EV5s with HDA II, where it
+# takes a missing 0x411 or 0x413 as fine, so which one those send is not known). The first that arrives is taken.
+# KOVA EV5: 문·벨트·깜빡이 메시지가 다른 차와 다름(앞=HDA II 없는 EV5 실차, 뒤=carrot 이 읽는 것). HDA II EV5 는 들어오는 쪽을 씀.
+EV5_DOOR_MSGS = ("DOORS_ALT", "DOORS_SEATBELTS")
+EV5_SEATBELT_MSGS = ("SEATBELTS_ALT", "DOORS_SEATBELTS")
+EV5_LAMP_MSGS = ("BLINKERS_ALT", "BLINKERS", "BLINKERS_ALT2")
+
 # Cancel button can sometimes be ACC pause/resume button, main button can also enable on some cars
 ALT2_MAIN_BUTTON = 8  # KOVA EV5: CRUISE_BUTTONS_ALT2 (0x10B) CRUISE_BUTTONS while MAIN is pressed
 ENABLE_BUTTONS = (Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL)
@@ -96,6 +104,7 @@ class CarState(CarStateBase):
     self.cruise_btns_msg_canfd = "CRUISE_BUTTONS_ALT2" if self.flag_alt2_buttons else \
                                  "CRUISE_BUTTONS_ALT" if CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS else \
                                  "CRUISE_BUTTONS"
+    self.flag_ev5 = CP.carFingerprint == CAR.KIA_EV5  # KOVA EV5
     self.is_metric = False
     self.buttons_counter = 0
     # KOVA steering.auto_blinker: the parking ECU's SPAS1 / SPAS2 (spas_blinker.py), on cars with CarParams.kovaFlags SPAS_BLINKER
@@ -216,6 +225,17 @@ class CarState(CarStateBase):
       cell.detected = cell.status == SIDE_CELL_DETECTED
       cell.distance = float(frame[distance])
       cell.lateral = float(frame[lateral])
+
+  @staticmethod
+  def ev5_message(cp, names: tuple[str, ...]) -> str:
+    """KOVA EV5: the first of the messages that has arrived, else the last. From then on losing it makes CAN invalid, as on
+    every other car. KOVA EV5: 들어온 메시지(앞쪽 먼저). 그때부터는 다른 차처럼 끊기면 CAN 오류."""
+    for name in names:
+      state = cp.message_states[cp.dbc.name_to_msg[name].address]
+      if state.timestamps:
+        state.ignore_alive = False
+        return name
+    return names[-1]
 
   def canfd_cluster_speed(self, cp, ret) -> float:
     """KOVA: vEgoCluster on CAN-FD from CRUISE_BUTTONS_ALT CLUSTER_SPEED, else the wheel speed (as before)."""
@@ -413,8 +433,13 @@ class CarState(CarStateBase):
 
     ret.brakePressed = cp.vl["TCS"]["DriverBraking"] == 1
 
-    ret.doorOpen = cp.vl["DOORS_SEATBELTS"]["DRIVER_DOOR"] == 1
-    ret.seatbeltUnlatched = cp.vl["DOORS_SEATBELTS"]["DRIVER_SEATBELT"] == 0
+    if self.flag_ev5:
+      # KOVA EV5: with neither message the belt stays unlatched, so nothing engages. KOVA EV5: 둘 다 없으면 벨트 안 맨 것으로 봄.
+      ret.doorOpen = cp.vl[self.ev5_message(cp, EV5_DOOR_MSGS)]["DRIVER_DOOR"] == 1
+      ret.seatbeltUnlatched = cp.vl[self.ev5_message(cp, EV5_SEATBELT_MSGS)]["DRIVER_SEATBELT"] == 0
+    else:
+      ret.doorOpen = cp.vl["DOORS_SEATBELTS"]["DRIVER_DOOR"] == 1
+      ret.seatbeltUnlatched = cp.vl["DOORS_SEATBELTS"]["DRIVER_SEATBELT"] == 0
 
     gear = cp.vl[self.gear_msg_canfd]["GEAR"]
     ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(gear))
@@ -450,7 +475,10 @@ class CarState(CarStateBase):
       left_blinker_sig, right_blinker_sig = "LEFT_LAMP_ALT", "RIGHT_LAMP_ALT"
     blinkers = cp.vl["BLINKERS"]
     left_lamp, right_lamp = blinkers[left_blinker_sig], blinkers[right_blinker_sig]
-    if blinkers["USE_ALT_LAMP"]:
+    if self.flag_ev5 and (lamp_msg := self.ev5_message(cp, EV5_LAMP_MSGS)) != "BLINKERS":  # KOVA EV5
+      lamps = cp.vl[lamp_msg]
+      left_lamp, right_lamp = lamps["LEFT_LAMP"] or lamps.get("LEFT_LAMP_ALT", 0), lamps["RIGHT_LAMP"] or lamps.get("RIGHT_LAMP_ALT", 0)
+    elif blinkers["USE_ALT_LAMP"]:
       # IONIQ 9: USE_ALT_LAMP is 1 and only the ALT lamps flash (2026-11-27 drive, LEFT/RIGHT_LAMP stay 0)
       left_lamp, right_lamp = left_lamp or blinkers["LEFT_LAMP_ALT"], right_lamp or blinkers["RIGHT_LAMP_ALT"]
     elif self.CP.carFingerprint in (CAR.KIA_EV9, CAR.KIA_EV5):  # KOVA EV5: carrot reads the EV5 the same way
@@ -588,6 +616,10 @@ class CarState(CarStateBase):
       ]
     if kova_flags(CP) & HyundaiKovaFlags.CANFD_ALT2_BUTTONS:
       msgs.append(("CRUISE_BUTTONS_ALT2", 1))  # KOVA EV5: about 25 Hz, the driver's buttons
+    if CP.carFingerprint == CAR.KIA_EV5:
+      # KOVA EV5: not part of CAN validity until one arrives (ev5_message). MANUAL_SPEED_LIMIT_ASSIST only where the car sends it.
+      msgs += [(name, math.nan) for name in dict.fromkeys(EV5_DOOR_MSGS + EV5_SEATBELT_MSGS + EV5_LAMP_MSGS)]
+      msgs.append(("MANUAL_SPEED_LIMIT_ASSIST", math.nan))
     if CP.flags & HyundaiFlags.HAS_BSM:
       # This frame is bursty on the observed HDA2 topology. Decode blind-spot
       # state without making the entire powertrain parser invalid while quiet.
@@ -635,6 +667,12 @@ class CarState(CarStateBase):
       parsers[Bus.cam].message_states[0x1E0].ignore_counter = True
     if kova_flags(CP) & HyundaiKovaFlags.CANFD_ALT2_BUTTONS:
       parsers[Bus.pt].message_states[CANFD_ALT2_BUTTONS_MESSAGE.address].ignore_counter = True  # its counter goes up by two
+    if CP.carFingerprint == CAR.KIA_EV5:
+      # KOVA EV5: these counters go up by two, which the parser takes for lost frames and drops them all ("Unknown Vehicle Variant").
+      # Checksum and timeout still count, and panda checks the ACCELERATOR counter. KOVA EV5: 카운터가 2씩 올라가 카운터만 안 봄.
+      parsers[Bus.pt]._add_message("ACCELERATOR")
+      for name in ("ACCELERATOR", "MANUAL_SPEED_LIMIT_ASSIST"):
+        parsers[Bus.pt].message_states[parsers[Bus.pt].dbc.name_to_msg[name].address].ignore_counter = True
     if kova_flags(CP) & HyundaiKovaFlags.CANFD_SIDE_CELLS:
       # A counter gap in these read only frames must not invalidate the camera bus. Checksum failures still drop the frame.
       for addr in (0x161, 0x162):
